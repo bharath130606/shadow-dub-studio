@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="Practice spoken English with your local videos, subtitles, and voice recordings.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Shadow Dub Studio</title>
+  <link rel="icon" href="./icons/icon-192.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./js/app.js"></script>
+</head>
+<body>
+  <header class="app-header">
+    <h1>Shadow Dub Studio</h1>
+    <div class="toolbar">
+      <button id="open-video" class="primary">Open Video</button>
+      <button id="open-subtitles">Open Subtitles</button>
+      <button id="settings-button" aria-label="Practice Settings" aria-haspopup="dialog"><span class="settings-full">Practice Settings</span><span class="settings-short">Settings</span></button>
+      <button id="takes-button" aria-controls="saved-takes" aria-expanded="false">Saved Takes</button>
+      <button id="backup-button" aria-haspopup="dialog">Backup</button>
+      <input id="video-file" aria-label="Local video file" type="file" accept="video/*,.mkv,.m4v,.webm,.ogv,.mov,.avi" hidden>
+      <input id="subtitle-file" aria-label="Local subtitle file" type="file" accept=".srt,.vtt" hidden>
+    </div>
+  </header>
+
+  <main>
+    <div class="source-bar">
+      <span id="video-info">No video loaded</span>
+      <span id="subtitle-info">No subtitles loaded</span>
+    </div>
+    <p id="message" class="notice" role="status" hidden></p>
+    <div class="workspace">
+      <section class="studio" aria-label="Practice studio">
+        <div class="stage">
+          <video id="video" controls playsinline preload="metadata" aria-label="Source video"></video>
+          <p id="empty-video">Open or drop a local video</p>
+          <div id="subtitle-overlay" aria-hidden="true" hidden></div>
+          <output id="countdown" aria-label="Recording countdown" hidden></output>
+        </div>
+        <audio id="voice" preload="auto" hidden></audio>
+
+        <div class="dialogue">
+          <div class="dialogue-heading">
+            <span id="line-info" class="small">Current dialogue</span>
+            <button id="reveal-dialogue" type="button" hidden>Reveal Dialogue</button>
+          </div>
+          <p id="current-dialogue">Load subtitles to practice a line, or use Set A and Set B to mark a segment.</p>
+        </div>
+
+        <div class="practice-mode">
+          <label for="mode">Practice mode</label>
+          <select id="mode" data-setting="mode">
+            <option value="imitate">Listen &amp; Imitate</option>
+            <option value="repeat">Listen &amp; Repeat</option>
+            <option value="dub">Dub the Scene</option>
+            <option value="own">Own Words Challenge</option>
+          </select>
+          <p id="mode-instruction">Listen for rhythm and stress, then speak along with the original.</p>
+        </div>
+
+        <div class="transport primary-transport" role="group" aria-label="Practice playback">
+          <button id="play-segment" class="primary">Play Segment</button>
+          <button id="replay-segment">Replay Segment</button>
+          <button id="stop-activity">Stop</button>
+        </div>
+        <details id="playback-options" class="playback-options" open>
+          <summary>Playback Options</summary>
+          <div class="transport">
+            <button id="full-video">Play Full Video</button>
+            <button id="loop" aria-pressed="false">Loop Off</button>
+            <label class="field compact">Repeats
+              <select id="repeats" data-setting="repeats">
+                <option value="1">1</option><option value="3">3</option><option value="5">5</option>
+                <option value="continuous">Continuous</option>
+              </select>
+            </label>
+            <label class="field compact">Speed
+              <select id="speed" data-setting="speed">
+                <option value="0.5">0.50×</option><option value="0.75">0.75×</option>
+                <option value="0.85">0.85×</option><option value="1">1.00×</option>
+              </select>
+            </label>
+            <button id="mute" aria-pressed="false">Mute Original</button>
+            <button id="toggle-subtitles" aria-pressed="false">Hide Subtitles</button>
+          </div>
+        </details>
+
+        <div class="segment-row" role="group" aria-label="Segment selection">
+          <button id="previous">Previous Line</button>
+          <button id="next">Next Line</button>
+          <button id="set-a">Set A</button>
+          <button id="set-b">Set B</button>
+          <output id="segment-info" class="small">No segment selected</output>
+        </div>
+
+        <section class="capture" aria-label="Recording and comparison">
+          <div class="transport capture-controls">
+            <button id="record" class="primary">Record Dub</button>
+            <button id="test-microphone">Test Microphone</button>
+            <button id="stop-recording" hidden>Stop Recording</button>
+            <button id="cancel-recording" hidden>Cancel Recording</button>
+            <label class="field compact" id="level-label" hidden>Mic level
+              <meter id="mic-level" min="0" max="1" value="0"></meter>
+            </label>
+            <output id="activity" role="status" class="activity">Ready</output>
+            <output id="elapsed" aria-label="Recording elapsed time" hidden>0:00</output>
+          </div>
+          <div class="transport comparison" role="group" aria-label="Compare recordings">
+            <button id="original">A · Original</button>
+            <button id="my-dub">B · My Dub</button>
+            <button id="voice-only">Voice Only</button>
+            <button id="compare">A → B</button>
+            <button id="voice-settings" aria-haspopup="dialog" hidden>Voice Timing</button>
+          </div>
+          <div id="active-take" class="active-take" hidden>
+            <p id="take-info" class="small"></p>
+            <div class="transport">
+              <button id="save-take">Save Recording</button>
+              <button id="download-take">Download Recording</button>
+              <button id="discard-take">Discard Recording</button>
+              <button id="relink-take" hidden>Relink to Open Video</button>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <details id="transcript" class="panel transcript" open>
+        <summary>Subtitle lines <span id="cue-count" class="small"></span></summary>
+        <div class="transcript-tools">
+          <label for="search-dialogue" class="sr-only">Search dialogue</label>
+          <input id="search-dialogue" type="search" placeholder="Search dialogue">
+          <label class="check"><input id="bookmarked-only" type="checkbox"> Bookmarked only</label>
+          <div class="transport">
+            <button id="bookmark" aria-pressed="false">Bookmark Line</button>
+            <button id="range-start">Range Start</button>
+            <button id="range-end">Range End</button>
+          </div>
+        </div>
+        <ol id="cue-list" class="cue-list" aria-label="Subtitle cues"></ol>
+        <p id="cue-empty" class="small cue-empty">Open SRT or WebVTT subtitles to browse dialogue.</p>
+      </details>
+    </div>
+
+    <details id="saved-takes" class="panel saved">
+      <summary>Saved Takes <span id="saved-count" class="small"></span></summary>
+      <div class="library-tools">
+        <label class="field">Show
+          <select id="take-filter">
+            <option value="all">All takes</option>
+            <option value="video">Current video</option>
+            <option value="segment">Current segment</option>
+            <option value="favorite">Favorites</option>
+          </select>
+        </label>
+        <button id="delete-selected" disabled>Delete Selected</button>
+        <span id="storage-usage" class="small"></span>
+      </div>
+      <p id="library-empty" class="small">Save a recording to keep it in this browser.</p>
+      <ul id="take-list" class="take-list"></ul>
+    </details>
+
+    <footer>
+      <p>Videos, subtitles and recordings stay in this browser. Backups may contain your voice. Use headphones when dubbing.</p>
+      <details>
+        <summary>Keyboard shortcuts</summary>
+        <dl class="shortcuts">
+          <div><dt><kbd>Space</kbd></dt><dd>Play or pause</dd></div>
+          <div><dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Previous or next line</dd></div>
+          <div><dt><kbd>R</kbd></dt><dd>Replay segment</dd></div>
+          <div><dt><kbd>L</kbd></dt><dd>Toggle loop</dd></div>
+          <div><dt><kbd>M</kbd></dt><dd>Mute original</dd></div>
+          <div><dt><kbd>S</kbd></dt><dd>Toggle subtitles</dd></div>
+          <div><dt><kbd>D</kbd></dt><dd>Start or stop recording</dd></div>
+          <div><dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Original, my dub, A → B</dd></div>
+          <div><dt><kbd>F</kbd></dt><dd>Bookmark line</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>Stop practice</dd></div>
+        </dl>
+      </details>
+    </footer>
+  </main>
+
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <div class="dialog-heading"><h2 id="settings-title">Practice Settings</h2><button data-close>Done</button></div>
+    <div class="settings-grid">
+      <label class="field">Original volume <input data-setting="volume" type="range" min="0" max="1" step="0.01"></label>
+      <label class="field">Padding before (seconds) <input data-setting="before" type="number" min="0" max="2" step="0.05"></label>
+      <label class="field">Padding after (seconds) <input data-setting="after" type="number" min="0" max="2" step="0.05"></label>
+      <label class="field">Gap between repetitions <select id="loop-gap" data-setting="gap"></select></label>
+      <label class="field">Extra speaking time <select id="speaking-gap" data-setting="speakingGap"></select></label>
+      <label class="field">Pause between A and B <select id="compare-gap" data-setting="compareGap"></select></label>
+      <label class="check"><input type="checkbox" data-setting="autoScroll"> Follow playing subtitle lines</label>
+      <label class="check"><input type="checkbox" data-setting="countdown"> Three-second recording countdown</label>
+    </div>
+    <fieldset>
+      <legend>Subtitle timing</legend>
+      <p class="small">A positive offset shows the subtitles later.</p>
+      <div class="transport">
+        <button id="sub-earlier">−100 ms</button>
+        <label class="field compact">Offset (ms) <input id="subtitle-offset" type="number" step="1"></label>
+        <button id="sub-later">+100 ms</button>
+        <button id="sub-reset">Reset</button>
+      </div>
+    </fieldset>
+  </dialog>
+
+  <dialog id="voice-dialog" aria-labelledby="voice-title">
+    <div class="dialog-heading"><h2 id="voice-title">Voice Timing</h2><button data-close>Done</button></div>
+    <p class="small">A positive offset plays your voice later.</p>
+    <div class="transport">
+      <button id="voice-earlier">−50 ms</button>
+      <label class="field compact">Offset (ms) <input id="voice-offset" type="number" min="-3000" max="3000" step="1"></label>
+      <button id="voice-later">+50 ms</button>
+      <button id="voice-reset">Reset</button>
+    </div>
+  </dialog>
+
+  <dialog id="backup-dialog" aria-labelledby="backup-title">
+    <div class="dialog-heading"><h2 id="backup-title">Backup and data</h2><button data-close>Done</button></div>
+    <p>Each browser and device keeps its own library. Use a JSON backup to transfer saved work.</p>
+    <p id="backup-last" class="small"></p>
+    <label class="field">Export
+      <select id="backup-scope"><option value="">Complete library</option></select>
+    </label>
+    <label class="check"><input type="checkbox" id="metadata-only"> Metadata only (voice recordings excluded)</label>
+    <p id="backup-estimate" class="small"></p>
+    <div class="transport">
+      <button id="export-backup">Export Backup</button>
+      <button id="import-backup">Import Backup</button>
+      <button id="reset-data" class="danger">Reset Studio Data</button>
+      <input id="backup-file" aria-label="JSON backup file" type="file" accept=".json,application/json" hidden>
+    </div>
+    <p id="backup-message" class="small" role="status"></p>
+  </dialog>
+
+  <dialog id="prompt" aria-labelledby="prompt-title" aria-describedby="prompt-text">
+    <h2 id="prompt-title"></h2>
+    <p id="prompt-text"></p>
+    <label id="prompt-label" class="field" hidden><span id="prompt-input-label"></span><input id="prompt-input" type="text" autocomplete="off" maxlength="80"></label>
+    <div id="prompt-actions" class="transport"></div>
+  </dialog>
+</body>
+</html>
