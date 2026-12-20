@@ -160,7 +160,7 @@ export class Microphone {
 }
 
 export class VoiceCapture {
-  constructor(stream, { Recorder = globalThis.MediaRecorder, clock = browserClock, onInterrupt = () => {} } = {}) {
+  constructor(stream, { Recorder = globalThis.MediaRecorder, clock = browserClock, onChunk, onInterrupt = () => {} } = {}) {
     if (typeof Recorder !== "function") throw new Error("This browser does not support recording microphone audio.");
     const type = recordingType(Recorder);
     try {
@@ -174,7 +174,10 @@ export class VoiceCapture {
         throw new Error("The browser could not create an audio recorder. Try a different browser.");
       }
     }
-    Object.assign(this, { clock, onInterrupt });
+    Object.assign(this, { clock, onInterrupt, onChunk });
+    this.pausedAt = null;
+    this.pausedMs = 0;
+    this.expectedPauses = 0;
     this.startedAt = null;
     this.onsetMs = 0;
     this.state = "idle";
@@ -183,10 +186,19 @@ export class VoiceCapture {
     this.final.catch(() => {});
     this.listeners = {
       start: event => this.started(event),
-      dataavailable: event => { if (event.data?.size) this.chunks.push(event.data); },
+      dataavailable: event => {
+        if (!event.data?.size) return;
+        // Keep immutable compressed Blob handles for final assembly, including
+        // any tail that the browser could not commit after quota exhaustion.
+        this.chunks.push(event.data);
+        this.onChunk?.(event.data, this.chunks.length - 1);
+      },
       stop: () => this.stopped(),
       error: () => this.fail(new Error("The audio recorder stopped unexpectedly."), true),
-      pause: () => this.fail(new Error("The browser suspended microphone recording."), true),
+      pause: () => {
+        if (this.expectedPauses) this.expectedPauses--;
+        else this.fail(new Error("The browser suspended microphone recording."), true);
+      },
     };
     for (const [name, listener] of Object.entries(this.listeners)) this.recorder.addEventListener(name, listener);
   }
@@ -218,6 +230,29 @@ export class VoiceCapture {
     this.resolveStart();
   }
 
+  get canPause() {
+    return typeof this.recorder.pause === "function" && typeof this.recorder.resume === "function";
+  }
+
+  elapsed() {
+    if (this.startedAt === null) return 0;
+    return Math.max(0, (this.pausedAt ?? this.endedAt ?? this.clock.now()) - this.startedAt - this.pausedMs);
+  }
+
+  pause() {
+    if (this.pausedAt !== null) return;
+    this.recorder.pause();
+    this.expectedPauses++;
+    this.pausedAt = this.clock.now();
+  }
+
+  resume() {
+    if (this.pausedAt === null) return;
+    this.recorder.resume();
+    this.pausedMs += this.clock.now() - this.pausedAt;
+    this.pausedAt = null;
+  }
+
   finish() {
     if (this.state === "finishing" || this.state === "done") return this.final;
     if (this.state !== "recording") return Promise.reject(new Error("The microphone did not have time to record audio."));
@@ -246,7 +281,7 @@ export class VoiceCapture {
     this.state = "done";
     this.clean();
     this.resolve({
-      blob, mimeType: blob.type, durationMs: Math.max(1, Math.round(this.endedAt - this.startedAt)),
+      blob, mimeType: blob.type, durationMs: Math.max(1, Math.round(this.elapsed())),
       onsetMs: this.onsetMs, startupMs: Math.round(this.startedAt - this.requestedAt),
     });
   }

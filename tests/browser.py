@@ -56,8 +56,8 @@ class SiteHandler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path == PREFIX + "sw.js" and getattr(self.server, "legacy_worker", False):
             # Reproduce the previous scoped cache and shell from the old worker.
-            source = (ROOT / "sw.js").read_text().replace('"1.1.0"', '"1.0.0"')
-            content = "\n".join(line for line in source.splitlines() if '"./js/audio-demux.js"' not in line).encode()
+            source = (ROOT / "sw.js").read_text().replace('"1.2.0"', '"1.1.0"')
+            content = "\n".join(line for line in source.splitlines() if '"./js/captions.js"' not in line).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/javascript")
             self.send_header("Cache-Control", "no-store")
@@ -198,7 +198,8 @@ class BrowserStudio(unittest.TestCase):
         self.page.locator("#" + element).click()
 
     def settings(self, values):
-        self.click("settings-button")
+        subtitles = "#subtitle-offset" in values
+        self.click("appearance" if subtitles else "settings-button")
         for selector, value in values.items():
             field = self.page.locator(selector)
             if isinstance(value, bool):
@@ -206,16 +207,18 @@ class BrowserStudio(unittest.TestCase):
             else:
                 field.fill(str(value))
                 field.press("Tab")
-        self.page.locator("#settings-dialog [data-close]").click()
+        if subtitles:
+            self.click("appearance")
+        else:
+            self.page.locator("#settings-dialog [data-close]").click()
 
-    def record(self, *, countdown=False, save=False):
+    def record(self, *, save=False):
         self.context.grant_permissions(["microphone"])
-        self.settings({'[data-setting="countdown"]': countdown})
         self.click("record")
-        if countdown:
-            expect(self.page.locator("#countdown")).to_be_visible()
         expect(self.page.locator("#activity")).to_have_attribute("data-phase", "recording", timeout=9000)
         self.assertTrue(self.page.locator("#video").evaluate("(video) => video.muted"))
+        self.page.wait_for_function("() => video.currentTime > 1.55")
+        self.click("stop-recording")
         expect(self.page.locator("#take-info")).to_contain_text("Unsaved take", timeout=6000)
         self.assertEqual(self.page.evaluate("micRequests"), [{
             "audio": {"echoCancellation": True, "noiseSuppression": True, "autoGainControl": True}, "video": False,
@@ -302,9 +305,10 @@ class BrowserStudio(unittest.TestCase):
             expect(self.page.locator("#track-status")).to_contain_text("2 audio tracks detected")
             expect(self.page.locator("#reference-status")).to_contain_text("English audio selected")
             self.assertFalse(self.page.evaluate("'audioTracks' in document.querySelector('video')"))
-            self.click("full-video")
+            self.click("play")
             self.tone("#reference-audio", 440, 220)
             self.page.locator("#speed").select_option("0.85")
+            self.click("sound")
             self.page.locator("#audio-track").select_option(label="Japanese")
             expect(self.page.locator("#reference-status")).to_have_text("Japanese selected.")
             self.tone("#reference-audio", 220, 440)
@@ -313,9 +317,11 @@ class BrowserStudio(unittest.TestCase):
               const a = document.querySelector('#reference-audio');
               return v.muted && !v.paused && !a.paused && a.playbackRate === .85 && Math.abs(v.currentTime - a.currentTime) < .2;
             }"""))
-            self.click("stop-activity")
+            self.click("play")
             if extension == ".mp4":
+                self.click("sound")
                 self.page.locator("#audio-track").select_option(label="English")
+                self.click("sound")
                 expect(self.page.locator("#reference-status")).to_contain_text("English audio selected")
 
     @unittest.skipUnless(FFMPEG, "FFmpeg is needed to generate multi-audio test fixtures")
@@ -323,13 +329,15 @@ class BrowserStudio(unittest.TestCase):
         self.analyze_reference()
         self.load_multilingual("unsupported")
         expect(self.page.locator("#audio-track option").filter(has_text="AC-3")).to_have_count(1)
+        self.click("sound")
         self.page.locator("#audio-track").select_option(label="English · AC-3 (unavailable)")
         expect(self.page.locator("#reference-status")).to_contain_text("Unsupported embedded audio codec")
-        self.click("full-video")
+        self.click("play")
         self.tone("#video", 220, 440)
         self.load_external()
         self.tone("#reference-audio", 440, 220)
         self.assertTrue(self.page.locator("#video").evaluate("(video) => video.muted"))
+        self.click("sound")
         self.click("return-embedded")
         self.tone("#video", 220, 440)
         self.assertTrue(self.page.locator("#reference-audio").evaluate("(audio) => audio.paused"))
@@ -337,70 +345,63 @@ class BrowserStudio(unittest.TestCase):
         expect(self.page.locator("#remove-external")).to_be_hidden()
 
     @unittest.skipUnless(FFMPEG, "FFmpeg is needed to generate multi-audio test fixtures")
-    def test_external_soundtrack_follows_transport_offsets_loops_and_short_duration(self):
+    def test_external_soundtrack_follows_transport_offsets_seeks_and_short_duration(self):
         self.load_multilingual()
         self.load_external()
+        self.click("sound")
         self.page.locator("#external-timing summary").click()
         self.page.locator("#external-offset").fill("250")
         self.page.locator("#external-offset").press("Tab")
         self.page.locator("#speed").select_option("0.75")
-        self.click("full-video")
+        self.click("play")
         self.page.wait_for_function("""() => {
           const v = document.querySelector('video'), a = document.querySelector('#reference-audio');
           return !a.paused && a.playbackRate === .75 && v.currentTime > .5 && Math.abs(v.currentTime - a.currentTime - .25) < .15;
         }""")
-        self.click("play-segment")
+        self.click("play")
         self.page.wait_for_function("() => document.querySelector('#reference-audio').paused")
         self.page.locator("#video").evaluate("(video) => video.currentTime = 1.4")
+        self.click("sound")
         self.page.locator("#external-offset").fill("-200")
         self.page.locator("#video").dispatch_event("canplay")
         expect(self.page.locator("#external-offset")).to_have_value("-200")
         self.page.locator("#external-offset").press("Tab")
-        self.click("play-segment")
+        self.click("play")
         self.page.wait_for_function("""() => {
           const v = document.querySelector('video'), a = document.querySelector('#reference-audio');
           return !a.paused && Math.abs(v.currentTime - a.currentTime + .2) < .15;
         }""")
         self.page.locator("#video").evaluate("(video) => video.currentTime = 4.2")
         self.page.wait_for_function("() => !document.querySelector('video').paused && document.querySelector('#reference-audio').paused")
-        self.click("stop-activity")
+        self.click("play")
         self.page.locator("#video").evaluate("(video) => video.currentTime = .42")
-        self.click("set-a")
-        self.page.locator("#video").evaluate("(video) => video.currentTime = 1.45")
-        self.click("set-b")
-        self.page.locator("#repeats").select_option("3")
-        self.click("loop")
-        self.page.evaluate("""() => {
-          window.soundSeeks = [];
-          const audio = document.getElementById('reference-audio');
-          audio.addEventListener('seeked', () => soundSeeks.push(audio.currentTime));
-        }""")
-        self.click("replay-segment")
-        self.page.wait_for_function("() => soundSeeks.filter(t => Math.abs(t - .62) < .15).length >= 2")
-        self.click("stop-activity")
+        self.click("play")
+        self.page.wait_for_function("() => Math.abs(video.currentTime - document.querySelector('#reference-audio').currentTime + .2) < .15")
+        self.click("play")
         self.page.reload()
         self.load_multilingual()
         expect(self.page.locator("#reference-status")).to_contain_text("Reselect external audio")
         self.load_external()
+        self.click("sound")
         self.page.locator("#external-timing summary").click()
         expect(self.page.locator("#external-offset")).to_have_value("-200")
 
     @unittest.skipUnless(FFMPEG, "FFmpeg is needed to generate multi-audio test fixtures")
-    def test_selected_record_along_is_mic_only_and_compares_at_the_capture_speed(self):
+    def test_record_along_is_mic_only_and_compares_at_the_capture_speed(self):
         self.context.grant_permissions(["microphone"])
         self.analyze_reference()
-        self.settings({'[data-setting="countdown"]': False})
         self.load_multilingual()
         self.load(".srt")
         self.settings({'#subtitle-offset': 100})
         self.load_external()
+        self.click("sound")
         self.page.locator("#external-timing summary").click()
         self.click("external-later")
         self.page.locator("#speed").select_option("0.75")
         self.click("record-along")
-        expect(self.page.locator("#activity")).to_have_text("Recording Along · external-440hz.wav")
+        expect(self.page.locator("#activity")).to_have_text("Recording Along")
         expect(self.page.locator("#stop-recording")).to_be_visible()
-        expect(self.page.locator("#microphone-device")).to_be_visible()
+        expect(self.page.locator("#microphone-device")).to_be_disabled()
         self.tone("#reference-audio", 440, 880)
         self.assertTrue(self.page.evaluate("""() => {
           const [inputs] = recorderInputs;
@@ -408,11 +409,14 @@ class BrowserStudio(unittest.TestCase):
             !document.querySelector('video').paused && document.querySelector('video').muted &&
             !document.querySelector('#reference-audio').paused;
         }"""))
+        self.page.wait_for_function("() => video.currentTime > 1.3")
+        self.click("stop-recording")
         expect(self.page.locator("#take-info")).to_contain_text("Unsaved take")
         self.assertEqual(self.page.evaluate("micTracks.map(track => track.readyState)"), ["ended"])
-        self.click("voice-settings")
+        self.click("more")
+        self.page.locator("#voice-settings summary").click()
         self.click("voice-earlier")
-        self.page.locator("#voice-dialog [data-close]").click()
+        self.click("more")
         self.click("save-take")
         expect(self.page.locator("#save-take")).to_have_text("Saved")
         result = self.saved_audio()
@@ -422,23 +426,23 @@ class BrowserStudio(unittest.TestCase):
         self.assertGreater(result["mic"], 40 * result["reference"])
         metadata = result["metadata"]
         self.assertEqual(metadata["mode"], "along")
-        self.assertEqual(metadata["recordingRange"], "scene")
+        self.assertEqual(metadata["recordingRange"], "free")
         self.assertEqual(metadata["rate"], .75)
         self.assertEqual(metadata["referenceType"], "external")
         self.assertEqual(metadata["externalOffsetMs"], 50)
         self.assertEqual(metadata["offsetMs"], -50)
-        self.click("settings-button")
+        self.click("appearance")
         expect(self.page.locator("#subtitle-offset")).to_have_value("100")
-        self.page.locator("#settings-dialog [data-close]").click()
+        self.click("appearance")
         self.click("voice-only")
-        expect(self.page.locator("#voice")).to_be_visible()
+        expect(self.page.locator("#seek")).to_be_enabled()
         self.page.wait_for_function("""() => {
           const v = document.querySelector('video'), a = document.querySelector('#reference-audio');
           return v.paused && v.muted && a.paused && !document.querySelector('#voice').paused;
         }""")
-        self.click("play-segment")
+        self.click("play")
         self.page.locator("#voice").evaluate("(voice) => voice.currentTime = .55")
-        self.click("play-segment")
+        self.click("play")
         self.page.wait_for_function("() => document.querySelector('#voice').currentTime > .6")
         self.click("compare")
         self.tone("#reference-audio", 440, 880)
@@ -459,9 +463,8 @@ class BrowserStudio(unittest.TestCase):
         self.context.grant_permissions(["microphone"])
         self.settings({'[data-setting="autoAudioLanguage"]': False})
         self.load_multilingual()
-        self.page.locator("#recording-range").select_option("free")
         self.page.locator("#video").evaluate("(video) => video.currentTime = 1")
-        self.click("full-video")
+        self.click("play")
         self.page.evaluate("""() => {
           window.freePauses = 0;
           document.querySelector('video').addEventListener('pause', () => freePauses++);
@@ -472,7 +475,7 @@ class BrowserStudio(unittest.TestCase):
         self.assertFalse(self.page.locator("#video").evaluate("(video) => video.muted"))
         self.page.wait_for_function("() => document.querySelector('video').currentTime > 1.9")
         self.click("stop-recording")
-        expect(self.page.locator("#take-info")).to_contain_text("Free Recording")
+        expect(self.page.locator("#take-info")).to_contain_text("Unsaved take")
         self.click("save-take")
         expect(self.page.locator("#save-take")).to_have_text("Saved")
         first = self.saved_audio()["metadata"]
@@ -489,7 +492,7 @@ class BrowserStudio(unittest.TestCase):
         second = self.saved_audio()["metadata"]
         self.assertAlmostEqual(second["range"]["start"], first["range"]["start"], delta=.1)
         self.assertLess(second["range"]["end"], 3)
-        self.click("record-along")
+        self.page.keyboard.press("r")
         expect(self.page.locator("#activity")).to_contain_text("Recording Along")
         expect(self.page.locator("#take-info")).to_contain_text("Unsaved take")
         self.click("save-take")
@@ -499,12 +502,13 @@ class BrowserStudio(unittest.TestCase):
         self.assertAlmostEqual(last["range"]["end"], 6, delta=.05)
         self.assertEqual(self.page.evaluate("micTracks.map(track => track.readyState)"), ["ended"] * 3)
 
-    def test_subtitles_loading_navigation_search_and_loops(self):
+    def test_subtitles_loading_navigation_search_and_continuous_playback(self):
         self.load(".srt")
         self.load(self.video_extension)
-        expect(self.page.locator("#cue-list button")).to_have_count(3)
+        expect(self.page.locator("#cue-list button")).to_have_count(9)
         self.page.get_by_role("button", name="Meet me by the clock.").click()
         self.page.wait_for_function("() => Math.abs(document.querySelector('video').currentTime - 1.85) < .08")
+        self.click("find")
         self.click("bookmark")
         self.page.locator("#bookmarked-only").check()
         expect(self.page.locator("#cue-list button")).to_have_count(1)
@@ -513,50 +517,19 @@ class BrowserStudio(unittest.TestCase):
         expect(self.page.locator("#cue-list button")).to_have_count(1)
         self.page.locator("#search-dialogue").fill("")
         self.load(".vtt")
-        expect(self.page.locator("#cue-list button")).to_have_count(3)
-        self.click("loop")
-        self.page.locator("#repeats").select_option("3")
+        expect(self.page.locator("#cue-list button")).to_have_count(9)
         self.click("mute")
-        self.assertTrue(self.page.locator("#video").evaluate("(video) => video.muted"))
-        self.click("replay-segment")
-        expect(self.page.locator("#activity")).to_contain_text("1/3")
+        self.assertTrue(self.page.evaluate("video.muted"))
+        self.click("play")
         expect(self.page.locator("#subtitle-overlay")).to_be_visible()
-        self.click("toggle-subtitles")
+        self.page.keyboard.press("s")
         expect(self.page.locator("#subtitle-overlay")).to_be_hidden()
-        expect(self.page.locator("#activity")).to_contain_text("2/3", timeout=5000)
-        expect(self.page.locator("#activity")).to_have_attribute("data-phase", "idle", timeout=7000)
+        self.page.wait_for_function("() => video.currentTime > 3.25 && !video.paused")
         self.assertEqual(self.page.evaluate("micRequests"), [])
-
-    def test_listen_repeat_manual_segment_and_own_words(self):
-        self.open_scene()
-        self.page.locator("#mode").select_option("repeat")
-        self.click("replay-segment")
-        expect(self.page.locator("#activity")).to_contain_text("Your turn", timeout=5000)
-        self.assertTrue(self.page.locator("#video").evaluate("(video) => video.paused"))
-        self.click("play-segment")
-        expect(self.page.locator("#activity")).to_contain_text("Paused")
-        self.click("play-segment")
-        expect(self.page.locator("#activity")).to_have_attribute("data-phase", "idle", timeout=5500)
-        self.assertEqual(self.page.evaluate("micRequests"), [])
-        self.page.locator("#mode").select_option("own")
-        expect(self.page.locator("#current-dialogue")).to_contain_text("Dialogue hidden")
-        expect(self.page.locator("#cue-list")).not_to_contain_text("The train")
-        expect(self.page.locator("#subtitle-overlay")).to_be_hidden()
-        self.click("reveal-dialogue")
-        expect(self.page.locator("#cue-list")).to_contain_text("The train")
-        self.page.locator("#video").evaluate("(video) => video.currentTime = 0.5")
-        self.click("set-a")
-        self.page.locator("#video").evaluate("(video) => video.currentTime = 2")
-        self.click("set-b")
-        expect(self.page.locator("#segment-info")).to_contain_text("B 0:02.000")
-        expect(self.page.locator("#replay-segment")).to_be_enabled()
-        self.click("replay-segment")
-        expect(self.page.locator("#activity")).to_have_attribute("data-phase", "listen")
-        expect(self.page.locator("#activity")).to_have_attribute("data-phase", "idle", timeout=4500)
 
     def test_real_recorder_and_comparison(self):
         self.open_scene()
-        self.record(countdown=True, save=True)
+        self.record(save=True)
         take = self.page.evaluate("""async () => {
           const { Library } = await import('./js/storage.js');
           const [take] = await new Library().getAll('takes');
@@ -573,9 +546,9 @@ class BrowserStudio(unittest.TestCase):
         expect(self.page.locator("#activity")).to_have_attribute("data-phase", "dub", timeout=6500)
         self.page.wait_for_function("() => !document.querySelector('#voice').paused && document.querySelector('#voice').currentTime > .08")
         self.assertTrue(self.page.locator("#video").evaluate("(video) => video.muted"))
-        self.click("play-segment")
+        self.click("play")
         self.page.wait_for_function("() => document.querySelector('#voice').paused && document.querySelector('video').paused")
-        self.click("play-segment")
+        self.click("play")
         self.page.wait_for_function("() => !document.querySelector('#voice').paused")
         expect(self.page.locator("#activity")).to_have_attribute("data-phase", "idle", timeout=6000)
         self.assertTrue(self.page.locator("#video").evaluate("(video) => video.muted"))
@@ -596,6 +569,7 @@ class BrowserStudio(unittest.TestCase):
         expect(self.page.locator("#take-list li")).to_have_count(1)
         self.page.locator("#take-list").get_by_role("button", name="Voice Only").click()
         self.page.wait_for_function("() => document.querySelector('#voice').currentTime > .10")
+        self.click("settings-button")
         self.click("backup-button")
         with self.page.expect_download() as transfer:
             self.click("export-backup")
@@ -618,7 +592,9 @@ class BrowserStudio(unittest.TestCase):
         expect(self.page.locator("#backup-message")).to_contain_text("Backup restored")
         expect(self.page.locator("#take-list li")).to_have_count(1)
         self.page.locator("#backup-dialog [data-close]").click()
+        self.page.locator("#settings-dialog [data-close]").click()
         self.load(self.video_extension)
+        self.click("takes-button")
         self.page.locator("#take-list").get_by_role("button", name="Use for Comparison").click()
         expect(self.page.locator("#my-dub")).to_be_enabled()
         self.click("my-dub")
@@ -626,7 +602,6 @@ class BrowserStudio(unittest.TestCase):
 
     def test_permission_denial_and_microphone_cleanup(self):
         self.open_scene()
-        self.settings({'[data-setting="countdown"]': False})
         cdp = self.context.new_cdp_session(self.page)
         context_id = cdp.send("Target.getTargetInfo")["targetInfo"]["browserContextId"]
         cdp.send("Browser.setPermission", {
@@ -636,13 +611,14 @@ class BrowserStudio(unittest.TestCase):
         self.click("record")
         expect(self.page.locator("#message")).to_contain_text("permission was denied or dismissed", timeout=6000)
         expect(self.page.locator("#record")).to_be_enabled()
-        self.click("original")
-        expect(self.page.locator("#activity")).to_have_attribute("data-phase", "original")
-        self.click("stop-activity")
+        self.click("play")
+        self.page.wait_for_function("() => !video.paused")
+        self.click("play")
         cdp.send("Browser.setPermission", {
             "permission": {"name": "microphone"}, "setting": "granted",
             "origin": self.url.split(PREFIX)[0], "browserContextId": context_id,
         })
+        self.click("microphone")
         self.click("test-microphone")
         expect(self.page.locator("#activity")).to_have_text("Testing microphone")
         self.page.wait_for_function("() => micTracks.length && document.getElementById('mic-level').value > .01")
@@ -651,21 +627,17 @@ class BrowserStudio(unittest.TestCase):
         self.assertEqual(self.page.evaluate("micTracks.map(track => track.readyState)"), ["ended"])
         self.click("record")
         expect(self.page.locator("#activity")).to_have_attribute("data-phase", "recording")
-        self.click("cancel-recording")
-        expect(self.page.locator("#record")).to_be_enabled()
+        self.page.wait_for_timeout(450)
+        self.click("stop-recording")
+        expect(self.page.locator("#review")).to_be_visible()
         self.assertEqual(self.page.evaluate("micTracks.map(track => track.readyState)"), ["ended", "ended"])
 
     def test_manual_dubbing_retake_protection_and_relink(self):
         self.load(self.video_extension)
         self.page.locator("#video").evaluate("(video) => video.currentTime = .25")
-        self.click("set-a")
-        self.page.locator("#video").evaluate("(video) => video.currentTime = 2.2")
-        self.click("set-b")
         self.record()
-        self.click("record")
-        self.page.get_by_role("button", name="Replace on Success").click()
-        expect(self.page.locator("#activity")).to_have_attribute("data-phase", "recording")
-        self.click("cancel-recording")
+        self.click("record-again")
+        self.page.get_by_role("button", name="Cancel").click()
         expect(self.page.locator("#take-info")).to_contain_text("Unsaved take")
         self.click("save-take")
         expect(self.page.locator("#save-take")).to_have_text("Saved")
@@ -676,16 +648,18 @@ class BrowserStudio(unittest.TestCase):
         })
         expect(self.page.locator("#video-info")).to_contain_text("renamed")
         expect(self.page.locator("#my-dub")).to_be_disabled()
+        self.click("more")
         self.click("relink-take")
         self.page.locator("#prompt").get_by_role("button", name="Relink", exact=True).click()
         expect(self.page.locator("#my-dub")).to_be_enabled()
-        expect(self.page.locator("#take-info")).to_contain_text("0:00.250–0:02.200")
+        expect(self.page.locator("#take-info")).to_contain_text("0:00.250–")
         self.click("my-dub")
         self.page.wait_for_function("() => !document.querySelector('#voice').paused")
 
-    def test_practice_position_bookmarks_and_timing_survive_source_reselection(self):
+    def test_position_bookmarks_and_timing_survive_source_reselection(self):
         self.open_scene()
         self.page.get_by_role("button", name="Meet me by the clock.").click()
+        self.click("find")
         self.click("bookmark")
         self.settings({"#subtitle-offset": -100})
         committed = self.page.evaluate("""async () => {
@@ -700,14 +674,15 @@ class BrowserStudio(unittest.TestCase):
           }
           return false;
         }""")
-        self.assertTrue(committed, "The practice session should commit its position, bookmark, and offset")
+        self.assertTrue(committed, "Position, bookmark and subtitle offset should commit together")
         self.page.reload()
         self.load(self.video_extension)
         self.page.wait_for_function("() => Math.abs(document.querySelector('#video').currentTime - 1.85) < .08")
         self.load(".srt")
-        expect(self.page.locator("#current-dialogue")).to_have_text("Meet me by the clock.")
+        expect(self.page.locator("#cue-list [aria-current] span")).to_have_text("Meet me by the clock.")
+        self.click("find")
         expect(self.page.locator("#bookmark")).to_have_text("Remove Bookmark")
-        self.click("settings-button")
+        self.click("appearance")
         expect(self.page.locator("#subtitle-offset")).to_have_value("-100")
 
     def test_worker_upgrade_preserves_legacy_takes_preferences_and_unrelated_storage(self):
@@ -717,11 +692,10 @@ class BrowserStudio(unittest.TestCase):
         self.server.legacy_worker = True
         page = context.new_page()
         page.on("pageerror", lambda error: self.errors.append(str(error)))
-        page.goto(self.url)
-        page.wait_for_function("() => Boolean(navigator.serviceWorker.controller)")
+        page.goto(self.url + "tests/fixture.html")
         encoded = base64.b64encode(self.external_wave.read_bytes()).decode()
         page.evaluate("""async encoded => {
-          const { Library, createTake, projectId, sourceMetadata } = await import('./js/storage.js');
+          const { createTake, projectId, sourceMetadata } = await import('../js/storage.js');
           const now = new Date().toISOString();
           const video = sourceMetadata({ name: 'legacy.mp4', size: 700, lastModified: 42 }, 12);
           const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
@@ -730,20 +704,33 @@ class BrowserStudio(unittest.TestCase):
             mode: 'repeat', speed: .85, repeats: 3, loop: true, gap: 0, speakingGap: 0, compareGap: .5,
             before: .25, after: .25, volume: .6, muted: false, subtitles: true, autoScroll: true, countdown: false,
           };
-          const library = new Library();
-          await library.putTake(createTake({
+          const db = await new Promise(resolve => {
+            const request = indexedDB.open("shadow-dub-studio", 1);
+            request.onupgradeneeded = () => {
+              for (const name of ["projects", "takes"]) {
+                request.result.createObjectStore(name, { keyPath: "id" }).createIndex("video", "video.id");
+              }
+            };
+            request.onsuccess = () => resolve(request.result);
+          });
+          const tx = db.transaction(["projects", "takes"], "readwrite");
+          tx.objectStore("takes").put(createTake({
             video, subtitle: null, range: { start: 2, end: 4.8 }, mode: 'dub',
             blob, mimeType: blob.type, durationMs: 2800, onsetMs: -50, startupMs: 15,
           }));
-          await library.putProject({
+          tx.objectStore("projects").put({
             id: projectId(video, null), video, subtitle: null, position: 3.2, updatedAt: now,
             selection: { type: 'manual', start: 2, end: 4.8 }, subtitleOffset: -75, bookmarks: [1, 3], settings,
           });
+          await new Promise(resolve => { tx.oncomplete = resolve; });
+          db.close();
           localStorage.setItem('shadow-dub-studio:preferences', JSON.stringify(settings));
           localStorage.setItem('unrelated-app', 'keep');
           await caches.open('unrelated-cache');
         }""", encoded)
-        self.assertTrue(page.evaluate("async () => (await caches.keys()).some(key => key.endsWith(':1.0.0'))"))
+        page.goto(self.url)
+        page.wait_for_function("() => Boolean(navigator.serviceWorker.controller)")
+        self.assertTrue(page.evaluate("async () => (await caches.keys()).some(key => key.endsWith(':1.1.0'))"))
         self.server.legacy_worker = False
         page.evaluate("""async () => {
           const registration = await navigator.serviceWorker.ready;
@@ -765,7 +752,7 @@ class BrowserStudio(unittest.TestCase):
             const controller = navigator.serviceWorker.controller;
             const keys = await caches.keys();
             if (controller?.state === 'activated' && controller === registration?.active &&
-                keys.some(key => key.endsWith(':1.1.0')) && !keys.some(key => key.endsWith(':1.0.0')) &&
+                keys.some(key => key.endsWith(':1.2.0')) && !keys.some(key => key.endsWith(':1.1.0')) &&
                 keys.includes('unrelated-cache')) return;
             await new Promise(resolve => setTimeout(resolve, 50));
           }
@@ -788,6 +775,214 @@ class BrowserStudio(unittest.TestCase):
         }""")
         self.assertEqual(preserved, [-75, [1, 3], 3.2, .85, .6, "en", "keep"])
 
+    def shot(self, name):
+        folder = os.environ.get("SHADOW_SCREENSHOTS")
+        if folder:
+            self.page.screenshot(path=str(pathlib.Path(folder) / (name + ".png")))
+
+    def test_delayed_permission_audio_first_and_quota_failure(self):
+        p = self.page
+        self.context.grant_permissions(["microphone"])
+        p.locator("#external-file").set_input_files(self.external_wave)
+        self.load(".srt")
+        self.load(self.video_extension)
+        expect(p.locator("#reference-status")).to_contain_text("External audio active")
+        p.evaluate("""async () => {
+          const { Library } = await import('./js/storage.js');
+          Library.prototype.appendChunk = async () => { throw new DOMException("Full", "QuotaExceededError"); };
+          const open = navigator.mediaDevices.getUserMedia;
+          navigator.mediaDevices.getUserMedia = async options => {
+            await new Promise(resolve => setTimeout(resolve, 600));
+            return open(options);
+          };
+          video.currentTime = .45;
+        }""")
+        self.click("play")
+        p.wait_for_function("() => !video.paused && video.currentTime > .55")
+        p.evaluate("""() => {
+          window.requested = video.currentTime;
+          document.querySelector('#record-along').click();
+        }""")
+        expect(p.locator("#activity")).to_have_attribute("data-phase", "recording")
+        expect(p.locator("#review")).to_be_visible()
+        expect(p.locator("#message")).to_contain_text("Download")
+        self.assertTrue(p.evaluate("video.paused && micTracks.every(track => track.readyState === 'ended')"))
+        self.click("more")
+        with p.expect_download() as transfer:
+            self.click("download-take")
+        self.assertGreater(transfer.value.path().stat().st_size, 1000)
+        self.click("save-take")
+        expect(p.locator("#save-take")).to_have_text("Saved")
+        self.assertAlmostEqual(self.saved_audio()["metadata"]["range"]["start"], p.evaluate("requested"), delta=.17)
+
+    def test_fullscreen_and_live_controls(self):
+        p = self.page
+        self.context.grant_permissions(["microphone"])
+        expect(p.locator("#review")).to_be_hidden()
+        self.shot("empty")
+        self.open_scene()
+        p.evaluate("video.currentTime = 5.1")
+        p.wait_for_function("() => !video.seeking")
+        expect(p.locator("#cue-list [aria-current]")).to_contain_text("remember")
+        self.shot("window")
+        self.click("fullscreen")
+        p.wait_for_function("() => document.fullscreenElement?.id === 'player'")
+        self.assertAlmostEqual(p.evaluate("video.currentTime"), 5.1, delta=.05)
+        rows = p.locator("#subtitle-overlay > div")
+        expect(rows).to_have_count(7)
+        expect(rows.nth(3)).to_have_class("speaking")
+        expect(p.locator("#subtitle-overlay")).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+        expect(p.locator("video[controls],track")).to_have_count(0)
+        self.shot("fullscreen")
+        self.click("appearance")
+        self.shot("customize")
+        for count in (5, 6, 7, 8):
+            p.select_option("#count", str(count))
+            expect(rows).to_have_count(count)
+        self.click("larger")
+        pixels = p.input_value("#size")
+        p.locator("#ink [title$=White]").click()
+        p.locator("#highlight [title$=Cyan]").click()
+        expect(rows.first).to_have_css("color", "rgb(255, 255, 255)")
+        expect(p.locator("#subtitle-overlay .speaking")).to_have_css("color", "rgb(50, 244, 255)")
+        self.click("appearance")
+        p.reload()
+        self.click("appearance")
+        expect(p.locator("#size")).to_have_value(pixels)
+        expect(p.locator("#count")).to_have_value("8")
+        expect(p.locator("#ink input")).to_have_value("#ffffff")
+        self.click("reset-appearance")
+        self.click("appearance")
+        self.open_scene(".vtt")
+        p.evaluate("video.currentTime = 3.3")
+        self.click("record-along")
+        expect(p.locator("#activity")).to_have_attribute("data-phase", "recording")
+        self.click("fullscreen")
+        expect(rows).to_have_count(7)
+        expect(p.locator("#seek")).to_be_disabled()
+        self.shot("recording")
+        self.click("appearance")
+        self.click("sub-later")
+        self.click("larger")
+        self.click("appearance")
+        self.click("fullscreen")
+        expect(p.locator("#activity")).to_have_attribute("data-phase", "recording")
+        self.click("fullscreen")
+        p.wait_for_function("() => document.querySelector('#player').classList.contains('asleep')", timeout=4600)
+        expect(p.locator("#stop-recording")).to_be_visible()
+        expect(p.locator("#subtitle-overlay")).to_be_visible()
+        self.click("stop-recording")
+        expect(p.locator("#review")).to_be_visible()
+        self.shot("review")
+        end = p.evaluate("video.currentTime")
+        self.click("my-dub")
+        p.wait_for_function("() => video.muted && !voice.paused")
+        self.assertLess(p.evaluate("video.currentTime"), end - 1)
+        self.click("save-take")
+        expect(p.locator("#save-take")).to_have_text("Saved")
+        self.click("continue")
+        p.wait_for_function("end => !video.paused && video.currentTime >= end", arg=end)
+        self.assertLess(p.evaluate("video.currentTime"), end + .5)
+
+    def test_fallback_and_sizing(self):
+        p = self.page
+        self.open_scene()
+        p.evaluate("video.currentTime = 5.1")
+        p.evaluate("player.requestFullscreen = player.webkitRequestFullscreen = undefined")
+        for w, h in [(1920, 1080), (390, 844), (320, 700), (844, 390)]:
+            p.set_viewport_size({"width": w, "height": h})
+            self.shot("window-" + str(w))
+            self.click("fullscreen")
+            expect(p.locator("#player")).to_have_class("wide")
+            p.wait_for_timeout(150)
+            self.shot("full-" + str(w))
+            self.assertTrue(p.evaluate("""() => {
+              const visible = [...player.querySelectorAll('button,select')].filter(el => el.offsetWidth);
+              const rect = player.getBoundingClientRect();
+              return rect.width === innerWidth && rect.height === innerHeight &&
+                visible.every(el => {
+                  const r = el.getBoundingClientRect();
+                  return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.top >= 0;
+                });
+            }"""))
+            expect(p.locator("#subtitle-overlay .speaking")).to_be_visible()
+            p.keyboard.press("Escape")
+            expect(p.locator("#player")).not_to_have_class("wide")
+
+    def test_interrupted_chunk_prefix_can_be_downloaded(self):
+        p = self.page
+        self.context.grant_permissions(["microphone"])
+        self.load(self.video_extension)
+        self.click("record-along")
+        committed = p.evaluate("""async () => {
+          const { Library } = await import('./js/storage.js');
+          const library = new Library();
+          for (let i = 0; i < 70; i++) {
+            const [draft] = await library.getAll('drafts');
+            if (draft?.count > 0 && !video.paused) return draft.durationMs;
+            await new Promise(resolve => setTimeout(resolve, 100));
+          }
+          return 0;
+        }""")
+        self.assertGreater(committed, 1000)
+        # Terminate the page before any explicit stop or save.
+        p.close()
+        self.page = self.context.new_page()
+        self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+        self.page.on("console", self.log_console)
+        self.page.goto(self.url)
+        self.click("takes-button")
+        self.page.locator("#draft-list button").click(timeout=5000)
+        self.click("more")
+        with self.page.expect_download() as transfer:
+            self.click("download-take")
+        data = transfer.value.path().read_bytes()
+        self.assertTrue(data.startswith(b"\x1aE\xdf\xa3"))
+        self.assertGreater(len(data), 1000)
+        self.click("discard-take")
+        self.page.locator("#prompt").get_by_role("button", name="Discard Recording").click()
+        expect(self.page.locator("#review")).to_be_hidden()
+        self.click("takes-button")
+        expect(self.page.locator("#draft-list button")).to_have_count(0)
+
+    def test_pause_rate_map_seek_and_recovery(self):
+        p = self.page
+        self.context.grant_permissions(["microphone"])
+        self.load(self.video_extension)
+        p.evaluate("video.currentTime = 1.5")
+        p.select_option("#speed", "0.75")
+        self.click("record-along")
+        p.wait_for_function("() => video.currentTime > 2.4")
+        self.click("play")
+        p.wait_for_timeout(800)
+        stop = p.evaluate("video.currentTime")
+        self.assertTrue(p.evaluate("video.paused"))
+        self.click("play")
+        p.wait_for_function("t => video.currentTime > t + .25", arg=stop)
+        p.select_option("#speed", "1.25")
+        p.wait_for_function("() => video.currentTime > 5.2")
+        self.click("stop-recording")
+        expect(p.locator("#review")).to_be_visible()
+        p.reload()
+        self.click("takes-button")
+        p.locator("#draft-list button").click()
+        self.click("save-take")
+        expect(p.locator("#save-take")).to_have_text("Saved")
+        result = self.saved_audio()
+        take = result["metadata"]
+        self.assertEqual([point["rate"] for point in take["timeline"]], [.75, .75, 1.25])
+        self.assertAlmostEqual(result["duration"], take["durationMs"] / 1000, delta=.28)
+        self.load(self.video_extension)
+        self.click("my-dub")
+        p.wait_for_function("() => video.playbackRate === .75 && !voice.paused")
+        self.click("play")
+        p.evaluate("video.currentTime = 4")
+        self.click("play")
+        p.wait_for_function("() => video.playbackRate === 1.25 && !voice.paused && !voice.seeking")
+        anchor = take["timeline"][-1]
+        drift = p.evaluate("a => voice.currentTime - a.elapsedMs/1000 - (video.currentTime - a.source)/a.rate", anchor)
+        self.assertLess(abs(drift), .2)
+
     def test_offline_reopening_and_layouts(self):
         self.open_scene()
         self.page.wait_for_function("() => Boolean(navigator.serviceWorker.controller)")
@@ -802,8 +997,8 @@ class BrowserStudio(unittest.TestCase):
         self.page.reload(wait_until="domcontentloaded")
         expect(self.page.get_by_role("heading", name="Shadow Dub Studio")).to_be_visible()
         self.open_scene(".vtt")
-        self.click("original")
-        expect(self.page.locator("#activity")).to_have_attribute("data-phase", "original")
+        self.click("play")
+        self.page.wait_for_function("() => !video.paused")
         for width, height in [(1366, 768), (760, 820), (390, 844), (320, 700)]:
             with self.subTest(width=width):
                 self.page.set_viewport_size({"width": width, "height": height})
@@ -811,11 +1006,10 @@ class BrowserStudio(unittest.TestCase):
                 expect(self.page.locator("#record")).to_be_visible()
                 expect(self.page.locator("#record-along")).to_be_visible()
                 expect(self.page.locator("#load-external")).to_be_visible()
-                expect(self.page.locator("#recording-range")).to_be_visible()
-                expect(self.page.locator("#compare")).to_be_visible()
+                expect(self.page.locator("#recording-range")).to_have_count(0)
+                expect(self.page.locator("#compare")).to_be_hidden()
                 self.assertTrue(self.page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
                 if width <= 760:
-                    expect(self.page.locator("#subtitle-overlay")).to_be_hidden(timeout=5000)
                     self.assertFalse(self.page.locator("#transcript").evaluate("(node) => node.open"))
                     self.assertGreaterEqual(self.page.locator("#record").bounding_box()["height"], 44)
                     self.assertGreaterEqual(self.page.locator("#record-along").bounding_box()["height"], 44)

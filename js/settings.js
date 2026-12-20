@@ -5,9 +5,11 @@ export const MODES = Object.freeze({
   own: "Own Words Challenge",
 });
 
+export const SPEEDS = [0.5, 0.75, 0.85, 1, 1.1, 1.25, 1.5];
+
 const choices = {
   mode: Object.keys(MODES),
-  speed: [0.5, 0.75, 0.85, 1],
+  speed: SPEEDS,
   repeats: [1, 3, 5, "continuous"],
   gap: [0, 0.5, 1, 2, 3],
   speakingGap: [0, 0.5, 1, 2, 3],
