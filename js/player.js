@@ -1,85 +1,35 @@
+import { TimelineAudio } from "./timeline-audio.js";
 import { cycleCount, recordingOnset, speakingWindow, validRange, voiceTime } from "./segments.js";
 import { abortable, browserClock, cancelled, seekTo, waitForEvent } from "./media-utils.js";
 
 const interruptMessage = "Scene playback was interrupted. The previous take is still available.";
 
-class VoiceSync {
-  constructor(audio, take, range, clock, fail) {
-    Object.assign(this, { audio, take, range, clock, fail });
-    this.finished = false;
-    this.align = true;
-    this.lastCorrection = -Infinity;
-    this.pending = false;
-    this.stopped = false;
-    this.onEnded = () => { this.finished = true; };
-    this.onError = () => fail(new Error("The recorded audio could not play with the scene. Try Voice Only."));
-    audio.addEventListener("ended", this.onEnded);
-    audio.addEventListener("error", this.onError);
-  }
-
-  hold(seek = false) {
-    this.audio.pause();
-    this.align = true;
-    if (seek) this.finished = false;
-  }
-
-  update(video) {
-    if (this.stopped || this.finished) return;
-    const { audio, take, range } = this;
-    const target = voiceTime(video.currentTime, range.start, take.onsetMs, take.offsetMs);
-    const duration = Number.isFinite(audio.duration) ? audio.duration : take.durationMs / 1000;
-    if (target < 0 || target >= duration || video.paused || video.seeking) {
-      if (!audio.paused) this.hold();
-      return;
-    }
-    const now = this.clock.now();
-    try {
-      if (this.align || (!audio.seeking && now - this.lastCorrection > 750 &&
-          Math.abs(audio.currentTime - target) > 0.18)) {
-        if (Math.abs(audio.currentTime - target) > 0.025 || this.align) audio.currentTime = target;
-        this.lastCorrection = now;
-        this.align = false;
-      }
-      if (audio.paused && !this.pending) {
-        this.pending = true;
-        Promise.resolve(audio.play()).catch(error => {
-          if (!this.stopped && error.name !== "AbortError") this.onError();
-        }).finally(() => { this.pending = false; });
-      }
-    } catch {
-      this.onError();
-    }
-  }
-
-  close() {
-    this.stopped = true;
-    this.audio.pause();
-    this.audio.removeEventListener("ended", this.onEnded);
-    this.audio.removeEventListener("error", this.onError);
-  }
-}
-
 export class PracticePlayer {
-  constructor(video, audio, { settings, onState, onError, clock = browserClock, urls = URL }) {
-    Object.assign(this, { video, audio, settings, onState, onError, clock, urls });
+  constructor(video, audio, { settings, onState, onError, reference, clock = browserClock, urls = URL }) {
+    Object.assign(this, { video, audio, settings, onState, onError, reference, clock, urls });
     this.run = null;
     this.audioUrl = null;
   }
 
   applySettings() {
     const settings = this.settings();
-    this.video.muted = this.run?.mute ?? settings.muted;
-    this.video.volume = this.run?.mute ? 0 : settings.volume;
+    const muted = this.run?.mute ?? settings.muted;
+    const volume = this.run?.mute ? 0 : settings.volume;
+    if (this.reference) this.reference.route({ muted, volume });
+    else {
+      this.video.muted = muted;
+      this.video.volume = volume;
+    }
     this.video.playbackRate = this.run?.rate ?? settings.speed;
     this.video.preservesPitch = true;
     if ("webkitPreservesPitch" in this.video) this.video.webkitPreservesPitch = true;
   }
 
-  stop() {
+  stop({ keepVideo = false } = {}) {
     const previous = this.run;
     this.run = null;
     previous?.controller.abort();
-    this.video.pause();
+    if (!keepVideo) this.video.pause();
     this.audio.pause();
     if (this.audioUrl) {
       this.audio.removeAttribute("src");
@@ -91,10 +41,10 @@ export class PracticePlayer {
     this.onState({ phase: "idle" });
   }
 
-  start(task) {
-    this.stop();
+  start(task, options) {
+    this.stop(options);
     const controller = new AbortController();
-    const run = { controller, signal: controller.signal, state: { phase: "loading" } };
+    const run = { controller, signal: controller.signal, state: { phase: "loading", keepVideo: options?.keepVideo } };
     this.run = run;
     this.onState(run.state);
     return (async () => {
@@ -201,38 +151,62 @@ export class PracticePlayer {
     });
   }
 
-  record(range, { countdown, capture }) {
+  record(range, { countdown, capture, mode = "dub", free = false, rate, start }) {
+    const along = mode === "along";
+    const keepVideo = free && start === undefined && !this.video.paused &&
+      !this.video.seeking && !this.run?.mute;
+    const recordingRate = along ? rate ?? (keepVideo ? this.video.playbackRate : this.settings().speed) : 1;
     return this.start(async run => {
-      run.mute = true;
-      run.rate = 1;
+      run.mute = !along;
+      run.rate = recordingRate;
       this.applySettings();
-      if (countdown) await this.delay(run, 3000, "countdown");
-      await this.segment(run, range, {
-        phase: "recording", mute: true, rate: 1,
-        beforePlay: () => capture.start(run.signal),
-        onPlaying: videoStartedAt => {
-          capture.onsetMs = recordingOnset(capture.startedAt, videoStartedAt);
-          capture.aligned = true;
-        },
+      if (countdown && !free) await this.delay(run, 3000, "countdown");
+      if (free && start !== undefined) await seekTo(this.video, start, run.signal);
+
+      const beforePlay = () => capture.start(run.signal);
+      const onPlaying = videoStartedAt => {
+        capture.onsetMs = recordingOnset(capture.startedAt, videoStartedAt);
+      };
+      const recording = { along, rate: recordingRate };
+      if (free) {
+        if (this.video.ended) throw new Error("Seek to a position before the end of the video.");
+        if (this.video.seeking) await waitForEvent(this.video, "seeked", { signal: run.signal });
+        await beforePlay();
+        range = { start: this.video.currentTime, end: this.video.duration };
+      }
+      const result = await this.segment(run, range, {
+        phase: "recording", mute: !along, rate: recordingRate, long: free, keepVideo: free,
+        beforePlay: free ? undefined : beforePlay, onPlaying, recording,
       });
-    });
+      capture.range = { start: range.start, end: result.end };
+      capture.rate = recordingRate;
+      capture.stopReason = result.reason;
+    }, { keepVideo });
+  }
+
+  finishRecording() {
+    return this.run?.finishRecording?.() ?? false;
   }
 
   compare(range, take, kind, gap) {
     return this.start(async run => {
+      const rate = take?.rate ?? 1;
+      const long = take?.recordingRange === "free";
       if (kind !== "original") await this.loadVoice(run, take);
       if (kind === "original" || kind === "sequence") {
-        await this.segment(run, range, { phase: "original", mute: false, rate: 1 });
+        await this.segment(run, range, { phase: "original", mute: false, rate, long });
       }
       if (kind === "sequence") await this.delay(run, gap * 1000, "compare-gap");
       if (kind === "dub" || kind === "sequence") {
-        await this.segment(run, range, { phase: "dub", mute: true, rate: 1, take });
+        await this.segment(run, range, { phase: "dub", mute: true, rate, take, long });
       }
     });
   }
 
   voiceOnly(take) {
     return this.start(async run => {
+      run.mute = true;
+      this.applySettings();
       await this.loadVoice(run, take);
       this.state(run, "voice");
       const report = () => this.state(run, "voice", { paused: this.audio.paused });
@@ -264,79 +238,99 @@ export class PracticePlayer {
       signal: run.signal, error: "The browser could not open this recording.",
       action: () => { this.audio.src = this.audioUrl; this.audio.load(); },
     });
+    this.audio.playbackRate = 1;
   }
 
-  async segment(run, range, { phase, rate, mute, detail, take, beforePlay, onPlaying }) {
-    if (!validRange(range, this.video.duration)) throw new Error("Select a playable segment of up to 120 seconds.");
+  async segment(run, range, {
+    phase, rate, mute, detail, take, beforePlay, onPlaying, long, keepVideo, recording,
+  }) {
+    if (!validRange(range, this.video.duration, long ? Infinity : undefined)) {
+      throw new Error(long ? "Seek to a playable position before recording." : "Select a playable segment of up to 120 seconds.");
+    }
     if (run.signal.aborted) throw cancelled();
-    this.video.pause();
+    if (!keepVideo) this.video.pause();
     run.mute = mute;
     run.rate = rate;
     this.applySettings();
-    await seekTo(this.video, range.start, run.signal);
+    if (!keepVideo) await seekTo(this.video, range.start, run.signal);
     if (beforePlay) await beforePlay();
     if (run.signal.aborted) throw cancelled();
     this.state(run, phase, detail);
-    const ready = waitForEvent(this.video, "playing", {
-      signal: run.signal, error: "The video could not start playing.",
-    });
-    const playing = Promise.resolve().then(() => {
-      if (run.signal.aborted) throw cancelled();
-      return this.video.play();
-    });
-    await Promise.all([ready, abortable(playing, run.signal)]);
+    if (this.video.paused || this.video.readyState < 3) {
+      const ready = waitForEvent(this.video, "playing", {
+        signal: run.signal, error: "The video could not start playing.",
+      });
+      const playing = Promise.resolve().then(() => {
+        if (run.signal.aborted) throw cancelled();
+        return this.video.play();
+      });
+      await Promise.all([ready, abortable(playing, run.signal)]);
+    }
     onPlaying?.(this.clock.now() - Math.max(0, this.video.currentTime - range.start) * 1000 / rate);
-    await this.monitor(run, range, { phase, detail, take });
+    const result = await this.monitor(run, range, { phase, detail, take, recording });
     this.video.pause();
+    return result;
   }
 
-  monitor(run, range, { phase, detail, take }) {
-    const { video, audio } = this;
+  monitor(run, range, { phase, detail, take, recording }) {
+    const { video, audio, clock } = this;
     return new Promise((resolve, reject) => {
       if (run.signal.aborted) return reject(cancelled());
       let frame;
       let timer;
       let stalled = false;
       let finished = false;
+      let lastPosition = range.start;
       const requestFrame = typeof video.requestVideoFrameCallback === "function"
         ? callback => video.requestVideoFrameCallback(callback)
         : globalThis.requestAnimationFrame?.bind(globalThis);
       const cancelFrame = typeof video.cancelVideoFrameCallback === "function"
         ? id => video.cancelVideoFrameCallback(id)
         : globalThis.cancelAnimationFrame?.bind(globalThis);
-      const sync = take && new VoiceSync(audio, take, range, this.clock, error => finish(error));
+      const sync = take && new TimelineAudio(audio, {
+        clock, duration: take.durationMs / 1000,
+        time: media => voiceTime(media.currentTime, range.start, take.onsetMs, take.offsetMs, take.rate),
+        rate: media => media.playbackRate / (take.rate ?? 1),
+        onError: () => finish(new Error("The recorded audio could not play with the scene. Try My Voice Only.")),
+      });
       const listeners = {
         timeupdate: check, ended: check, pause: onPause, playing: onPlay,
         seeking: onSeeking, seeked: onSeeked, waiting: onWaiting,
+        ratechange: () => { if (recording && video.playbackRate !== recording.rate) interrupt("speed changed"); },
         error: () => finish(new Error("Video playback failed. Reopen the source video.")),
       };
-      function finish(error) {
+      function finish(error, end = range.end, reason) {
         if (finished) return;
         finished = true;
         for (const [name, handler] of Object.entries(listeners)) video.removeEventListener(name, handler);
         run.signal.removeEventListener("abort", abort);
+        delete run.finishRecording;
         if (frame !== undefined) cancelFrame?.(frame);
         clock.clear(timer);
         sync?.close();
         if (error) reject(error);
-        else resolve();
+        else resolve({ end, reason });
       }
-      const { clock } = this;
       const abort = () => finish(cancelled());
       const report = paused => this.state(run, phase, { ...detail, paused });
       function check() {
-        if (finished) return;
+        if (finished || video.seeking) return;
         if (video.currentTime >= range.end || video.ended) {
           finish();
           return;
         }
+        lastPosition = Math.max(lastPosition, video.currentTime);
         if (!stalled) sync?.update(video);
+      }
+      function interrupt(reason) {
+        if (recording?.along && lastPosition > range.start) finish(null, lastPosition, reason);
+        else finish(new Error(interruptMessage));
       }
       function onPause() {
         sync?.hold();
         check();
         if (finished) return;
-        if (phase === "recording") finish(new Error(interruptMessage));
+        if (recording) interrupt("video paused");
         else report(true);
       }
       function onPlay() {
@@ -346,7 +340,7 @@ export class PracticePlayer {
       }
       function onSeeking() {
         sync?.hold(true);
-        if (phase === "recording") finish(new Error(interruptMessage));
+        if (recording) interrupt("video seeked");
         else if (video.currentTime < range.start - 0.01 || video.currentTime > range.end + 0.01) finish(cancelled());
       }
       function onSeeked() {
@@ -356,7 +350,10 @@ export class PracticePlayer {
       function onWaiting() {
         stalled = true;
         sync?.hold();
-        if (phase === "recording" && !video.seeking) finish(new Error(interruptMessage));
+        if (recording && !video.seeking) {
+          check();
+          if (!finished) interrupt("video buffered");
+        }
       }
       function frameCheck() {
         frame = undefined;
@@ -366,6 +363,16 @@ export class PracticePlayer {
       function watchdog() {
         check();
         if (!finished) timer = clock.set(watchdog, 35);
+      }
+      if (recording) {
+        run.finishRecording = () => {
+          check();
+          if (!finished) {
+            if (lastPosition <= range.start) finish(new Error("The scene had not started. Record again to capture a take."));
+            else finish(null, lastPosition);
+          }
+          return true;
+        };
       }
       for (const [name, handler] of Object.entries(listeners)) video.addEventListener(name, handler);
       run.signal.addEventListener("abort", abort, { once: true });

@@ -1,5 +1,5 @@
 import { DEFAULTS, preferences, validatePreferences } from "./settings.js";
-import { MAX_SUBTITLE_OFFSET_MS, MAX_VOICE_OFFSET_MS, validRange } from "./segments.js";
+import { MAX_EXTERNAL_OFFSET_MS, MAX_SUBTITLE_OFFSET_MS, MAX_VOICE_OFFSET_MS, validRange } from "./segments.js";
 import { audioExtension } from "./recording.js";
 
 export const APP_ID = "shadow-dub-studio";
@@ -8,8 +8,7 @@ const SCHEMA_VERSION = 1;
 const PREF_KEY = `${APP_ID}:preferences`;
 const BACKUP_KEY = `${APP_ID}:last-backup`;
 export const MAX_BACKUP_BYTES = 48 * 1024 * 1024;
-const MAX_TAKE_BYTES = 24 * 1024 * 1024;
-const MAX_TAKE_MS = 150000;
+const MAX_TAKE_BYTES = Math.floor(MAX_BACKUP_BYTES * 3 / 4);
 
 const integer = (value, min, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= min && value <= max;
 const numeric = (value, min, max = Number.MAX_SAFE_INTEGER) => Number.isFinite(value) && value >= min && value <= max;
@@ -31,7 +30,7 @@ export function projectId(video, subtitle) {
 }
 
 export function plausibleSource(take, video) {
-  if (!video || !validRange(take.range, video.duration)) return false;
+  if (!video || !validRange(take.range, video.duration, take.recordingRange === "free" ? Infinity : undefined)) return false;
   const tolerance = Math.max(0.5, Math.min(2, take.video.duration * 0.02));
   return Math.abs(take.video.duration - video.duration) <= tolerance;
 }
@@ -297,8 +296,19 @@ function checkedProject(project) {
   const subtitle = project.subtitle === null ? null : checkedSource(project.subtitle, false);
   if ((!video && !subtitle) || project.id !== projectId(video, subtitle) ||
       project.position > (video?.duration ?? 0)) throw new Error("Invalid practice project association.");
+  const reference = {};
+  if (Object.hasOwn(project, "externalOffsetMs")) {
+    if (!integer(project.externalOffsetMs, -MAX_EXTERNAL_OFFSET_MS, MAX_EXTERNAL_OFFSET_MS)) throw new Error("Invalid external audio offset.");
+    reference.externalOffsetMs = project.externalOffsetMs;
+  }
+  if (Object.hasOwn(project, "externalName")) {
+    if (project.externalName !== null && (typeof project.externalName !== "string" || project.externalName.length > 600)) {
+      throw new Error("Invalid external audio filename.");
+    }
+    reference.externalName = project.externalName;
+  }
   return {
-    ...fields(project, ["id", "updatedAt", "subtitleOffset", "position"]),
+    ...fields(project, ["id", "updatedAt", "subtitleOffset", "position"]), ...reference,
     video, subtitle, settings: preferences(project.settings),
     selection: checkedSelection(project.selection), bookmarks: [...new Set(project.bookmarks)],
   };
@@ -330,20 +340,36 @@ function decodeAudio(audio, mimeType, bytes) {
 function checkedTake(take, includesAudio) {
   if (!object(take) || !validId(take.id) || !validDate(take.createdAt) ||
       typeof take.label !== "string" || take.label.length > 80 ||
-      !["dub", "own"].includes(take.mode) || typeof take.favorite !== "boolean" ||
+      !["dub", "own", "along"].includes(take.mode) || typeof take.favorite !== "boolean" ||
       !audioExtension(take.mimeType) || take.mimeType.length > 120 ||
       !integer(take.offsetMs, -MAX_VOICE_OFFSET_MS, MAX_VOICE_OFFSET_MS) ||
       !integer(take.onsetMs, -15000, 120000) || !integer(take.startupMs, 0, 5000) ||
-      !integer(take.durationMs, 1, MAX_TAKE_MS) || !integer(take.bytes, 1, includesAudio ? MAX_TAKE_BYTES : Number.MAX_SAFE_INTEGER)) {
+      !integer(take.durationMs, 1) || !integer(take.bytes, 1, includesAudio ? MAX_TAKE_BYTES : Number.MAX_SAFE_INTEGER)) {
     throw new Error("Invalid recording metadata.");
   }
   const video = checkedSource(take.video, true);
   const subtitle = take.subtitle === null ? null : checkedSource(take.subtitle, false);
-  if (!validRange(take.range, video.duration)) throw new Error("Invalid recorded segment.");
+  if (!validRange(take.range, video.duration, take.recordingRange === "free" ? Infinity : undefined)) {
+    throw new Error("Invalid recorded segment.");
+  }
+  const optional = {
+    rate: value => numeric(value, 0.25, 4),
+    recordingRange: value => value === "scene" || (value === "free" && take.mode === "along"),
+    referenceType: value => ["embedded", "extracted", "external"].includes(value),
+    referenceLanguage: value => typeof value === "string" && /^(?:[a-z]{2,3})?$/.test(value),
+    externalOffsetMs: value => integer(value, -MAX_EXTERNAL_OFFSET_MS, MAX_EXTERNAL_OFFSET_MS),
+    sceneEnd: value => take.recordingRange !== "free" && value >= take.range.end &&
+      validRange({ start: take.range.start, end: value }, video.duration),
+  };
   const result = {
     ...fields(take, ["id", "createdAt", "label", "mode", "favorite", "mimeType", "offsetMs", "onsetMs", "startupMs", "durationMs", "bytes"]),
     video, subtitle, range: fields(take.range, ["start", "end"]),
   };
+  for (const [key, check] of Object.entries(optional)) {
+    if (!Object.hasOwn(take, key)) continue;
+    if (!check(take[key])) throw new Error("Invalid recording metadata.");
+    result[key] = take[key];
+  }
   if (includesAudio) result.blob = decodeAudio(take.audio, take.mimeType, take.bytes);
   else if (Object.hasOwn(take, "audio")) throw new Error("Unexpected audio in a metadata-only backup.");
   return result;

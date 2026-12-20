@@ -173,7 +173,8 @@ export function renderTakes(takes, shown, selected, hasVideo) {
     checkbox.dataset.selectTake = take.id;
     checkbox.checked = selected.has(take.id);
     const name = document.createElement("span");
-    name.textContent = take.label || (take.mode === "own" ? "Own Words take" : "Dub take");
+    name.textContent = take.label || (take.mode === "along" ? "Record Along take" :
+      take.mode === "own" ? "Own Words take" : "Dub take");
     label.append(checkbox, name);
     const info = document.createElement("p");
     info.className = "small";

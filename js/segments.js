@@ -1,13 +1,14 @@
 export const MAX_SEGMENT_SECONDS = 120;
 export const MAX_VOICE_OFFSET_MS = 3000;
+export const MAX_EXTERNAL_OFFSET_MS = 10000;
 export const MAX_SUBTITLE_OFFSET_MS = 2_147_483_647;
 export const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-export function validRange(range, duration = Infinity) {
+export function validRange(range, duration = Infinity, maxLength = MAX_SEGMENT_SECONDS) {
   if (!range) return false;
   const { start, end } = range;
   return Number.isFinite(start) && Number.isFinite(end) &&
-    start >= 0 && end > start && end <= duration && end - start <= MAX_SEGMENT_SECONDS;
+    start >= 0 && end > start && end <= duration && end - start <= maxLength;
 }
 
 export function practiceRange(selection, cues, duration, offsetMs, before, after) {
@@ -36,8 +37,8 @@ export function speakingWindow(range, speed, extra) {
   return (range.end - range.start) / speed + 1 + extra;
 }
 
-export function voiceTime(videoTime, start, onsetMs, offsetMs) {
-  return videoTime - start - (onsetMs + offsetMs) / 1000;
+export function voiceTime(videoTime, start, onsetMs, offsetMs, rate = 1) {
+  return (videoTime - start) / rate - (onsetMs + offsetMs) / 1000;
 }
 
 export function recordingOnset(captureStartedAt, videoStartedAt) {

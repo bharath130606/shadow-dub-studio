@@ -164,3 +164,45 @@ test("cancels interrupted retakes without replacing a previously completed recor
   accepted = await validRetake.finish();
   assert.equal(await accepted.blob.text(), "different");
 });
+
+test("selects a granted microphone with supported processing and isolates its audio track", async () => {
+  const raw = fakeStream();
+  const camera = fakeStream().track;
+  raw.getTracks = () => [raw.track, camera];
+  raw.track.getSettings = () => ({ deviceId: "headset" });
+  let requested;
+  let permission = "prompt";
+  const env = environment(async constraints => { requested = constraints; return raw; });
+  env.navigator.mediaDevices.getSupportedConstraints = () => ({ echoCancellation: true, autoGainControl: true });
+  env.navigator.mediaDevices.enumerateDevices = async () => [
+    { kind: "audioinput", deviceId: "laptop", label: "Laptop" },
+    { kind: "audioinput", deviceId: "headset", label: "Headset" },
+    { kind: "videoinput", deviceId: "camera", label: "Camera" },
+  ];
+  env.navigator.permissions = { query: async () => ({ state: permission }) };
+  env.MediaStream = class {
+    constructor(tracks) { this.tracks = tracks; }
+    getTracks() { return this.tracks; }
+  };
+  const mic = new Microphone(env);
+  assert.deepEqual(await mic.devices(), []);
+  permission = "granted";
+  assert.deepEqual((await mic.devices()).map(item => item.deviceId), ["laptop", "headset"]);
+  const session = await mic.acquire(controller().signal, { deviceId: "headset" });
+  assert.deepEqual(requested, {
+    audio: { echoCancellation: true, autoGainControl: true, deviceId: { exact: "headset" } }, video: false,
+  });
+  assert.equal(camera.readyState, "ended");
+  const recording = new VoiceCapture(session.stream, { Recorder: recorderClass() });
+  assert.deepEqual(recording.recorder.stream.getTracks(), [raw.track]);
+  session.close();
+  assert.equal(raw.track.readyState, "ended");
+});
+
+test("a microphone that resolves to a different device is closed instead of silently changing inputs", async () => {
+  const raw = fakeStream();
+  raw.track.getSettings = () => ({ deviceId: "laptop" });
+  const mic = new Microphone(environment(async () => raw));
+  await assert.rejects(mic.acquire(controller().signal, { deviceId: "headset" }), /selected microphone/);
+  assert.equal(raw.track.readyState, "ended");
+});

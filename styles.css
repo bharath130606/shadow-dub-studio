@@ -113,6 +113,11 @@ main { max-width: 1528px; margin: auto; padding: 0 18px 14px; }
 .playback-options > summary { display: none; }
 .capture { border-top: 1px solid var(--line); padding-top: 8px; display: grid; gap: 6px; }
 .capture-controls { min-width: 0; }
+.reference-controls { padding-block: 7px; display: grid; gap: 5px; }
+#audio-track, #microphone-device { max-width: min(290px, 100%); }
+#original-volume { width: 90px; }
+#reference-status, #track-status { overflow-wrap: anywhere; }
+#voice { max-width: 100%; }
 .activity { font-size: .875rem; font-weight: 600; color: var(--accent); overflow-wrap: anywhere; }
 .activity[data-phase="recording"], .activity[data-phase="finalizing"] { color: #a61e25; }
 #elapsed { color: #a61e25; font-variant-numeric: tabular-nums; }
