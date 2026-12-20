@@ -82,3 +82,21 @@ export class CueTimeline {
     return active;
   }
 }
+
+// In a gap, center on the next cue without marking it as spoken.
+export function cueWindow(timeline, time, offsetMs, count) {
+  const { cues } = timeline;
+  const active = timeline.activeAt(time, offsetMs);
+  let focus = active.at(-1)?.index;
+  if (focus === undefined) {
+    let low = 0, high = cues.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (cues[middle].start < time - offsetMs / 1000) low = middle + 1;
+      else high = middle;
+    }
+    focus = Math.min(low, cues.length - 1);
+  }
+  const start = Math.max(0, Math.min(focus - Math.floor(count / 2), cues.length - count));
+  return { active, focus, visible: cues.slice(start, start + count) };
+}

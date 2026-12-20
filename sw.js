@@ -1,10 +1,11 @@
 const prefix = "shadow-dub-studio:" + self.registration.scope + ":";
-const cacheName = prefix + "1.1.0";
+const cacheName = prefix + "1.2.0";
 const shell = [
   "./", "./index.html", "./styles.css", "./manifest.webmanifest",
   "./icons/icon-192.png", "./icons/icon-512.png",
   "./js/app.js", "./js/backup-view.js", "./js/local-media.js", "./js/media-utils.js", "./js/player.js",
   "./js/recording.js", "./js/segments.js", "./js/settings.js", "./js/storage.js", "./js/subtitles.js", "./js/view.js",
+  "./js/captions.js", "./js/sync-map.js", "./js/controls.js",
   "./js/audio-demux.js", "./js/reference-audio.js", "./js/timeline-audio.js",
 ].map(path => new URL(path, self.registration.scope).href);
 const assets = new Set(shell);

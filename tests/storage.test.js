@@ -263,3 +263,25 @@ test("a partial selected-scene take preserves the full scene for retakes", async
   assert.equal(backup.takes[0].sceneEnd, 3.2);
   await assert.rejects(inspectBackup(await mutateBackup(input => { input.takes[0].sceneEnd = 1.6; })), /Invalid recording metadata/);
 });
+
+test("a single recording backup restores a variable-rate dub without replacing other records", async () => {
+  const library = new Library(memoryIndexedDB());
+  const other = sampleTake();
+  await library.putTake(other);
+  await library.putProject(project);
+  const take = {
+    ...sampleTake(), rate: .75, recordingRange: "free",
+    timeline: [{ source: 1.1, elapsedMs: 20, rate: .75 }, { source: 1.85, elapsedMs: 1020, rate: 1.5 }],
+  };
+  const { blob } = await exportBackup({ scope: "recording", settings: DEFAULTS, projects: [], takes: [take] });
+  await library.importBackup(await inspectBackup(blob));
+  const restored = await library.getAll("takes");
+  assert.deepEqual(restored.map(item => item.id), [other.id, take.id]);
+  assert.deepEqual(restored[1].timeline, take.timeline);
+  assert.deepEqual(await library.getAll("projects"), [project]);
+  for (const patch of [{ source: 1 }, { elapsedMs: -1 }, { elapsedMs: 5000 }, { rate: 0 }]) {
+    const input = JSON.parse(await blob.text());
+    Object.assign(input.takes[0].timeline[1], patch);
+    await assert.rejects(inspectBackup(new Blob([JSON.stringify(input)])), /timeline/);
+  }
+});

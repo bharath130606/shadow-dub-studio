@@ -1,5 +1,5 @@
 import { formatTime } from "./segments.js";
-import { searchCues } from "./subtitles.js";
+
 
 export const $ = id => document.getElementById(id);
 export const text = (id, value) => {
@@ -7,12 +7,11 @@ export const text = (id, value) => {
   if (element.textContent !== value) element.textContent = value;
 };
 
-export function toggleButton(id, pressed, label) {
-  $(id).setAttribute("aria-pressed", String(pressed));
-  text(id, label);
-}
+let noticeTimer;
 
 export function notice(message, kind = "") {
+  clearTimeout(noticeTimer);
+  if (message) noticeTimer = setTimeout(() => notice(""), kind === "error" ? 10000 : 3500);
   text("message", message);
   $("message").hidden = !message;
   $("message").dataset.kind = kind;
@@ -81,84 +80,6 @@ export function download(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-export class TranscriptView {
-  constructor(onSelect) {
-    this.list = $("cue-list");
-    this.rows = new Map();
-    this.lastActive = new Set();
-    this.manualUntil = 0;
-    const suspendFollow = () => { this.manualUntil = performance.now() + 8000; };
-    for (const event of ["wheel", "pointerdown", "touchstart", "keydown"]) {
-      this.list.addEventListener(event, suspendFollow, { passive: true });
-    }
-    this.list.addEventListener("click", event => {
-      const row = event.target.closest("button[data-cue]");
-      if (row) onSelect(Number(row.dataset.cue), event.shiftKey);
-    });
-  }
-
-  build(cues, { search, bookmarks, bookmarkedOnly, hidden }) {
-    const fragment = document.createDocumentFragment();
-    this.rows.clear();
-    this.lastActive.clear();
-    const matches = searchCues(cues, hidden ? "" : search, bookmarks, bookmarkedOnly);
-    for (const cue of matches) {
-      const item = document.createElement("li");
-      const row = document.createElement("button");
-      row.dataset.cue = cue.index;
-      const time = document.createElement("time");
-      time.textContent = formatTime(cue.start, true);
-      const dialogue = document.createElement("span");
-      dialogue.className = "cue-text";
-      dialogue.textContent = hidden ? "Line " + (cue.index + 1) : cue.text;
-      const mark = document.createElement("span");
-      mark.className = "cue-mark";
-      mark.textContent = bookmarks.has(cue.index) ? "★" : "";
-      if (mark.textContent) mark.setAttribute("aria-label", "Bookmarked");
-      row.append(time, dialogue, mark);
-      item.append(row);
-      fragment.append(item);
-      this.rows.set(cue.index, row);
-    }
-    this.list.replaceChildren(fragment);
-    $("cue-empty").hidden = matches.length > 0;
-    text("cue-empty", cues.length ? "No lines match this filter." : "Open SRT or WebVTT subtitles to browse dialogue.");
-    text("cue-count", cues.length ? (matches.length === cues.length ? cues.length + " lines" : matches.length + " of " + cues.length) : "");
-  }
-
-  select(selection, bookmarks) {
-    for (const [index, row] of this.rows) {
-      const selected = selection?.type === "cues" && index >= selection.first && index <= selection.last;
-      row.classList.toggle("selected", selected);
-      row.setAttribute("aria-pressed", String(selected));
-      const mark = row.lastElementChild;
-      mark.textContent = bookmarks.has(index) ? "★" : "";
-      if (mark.textContent) mark.setAttribute("aria-label", "Bookmarked");
-      else mark.removeAttribute("aria-label");
-    }
-  }
-
-  active(cues, follow) {
-    const next = new Set(cues.map(cue => cue.index));
-    const changed = next.size !== this.lastActive.size || [...next].some(index => !this.lastActive.has(index));
-    if (!changed) return;
-    for (const index of this.lastActive) this.rows.get(index)?.removeAttribute("aria-current");
-    for (const index of next) this.rows.get(index)?.setAttribute("aria-current", "true");
-    this.lastActive = next;
-    if (follow && performance.now() >= this.manualUntil && $("transcript").open) this.reveal(cues.at(-1)?.index);
-  }
-
-  reveal(index) {
-    const row = this.rows.get(index);
-    if (!row || !this.list.clientHeight) return;
-    const view = this.list.getBoundingClientRect();
-    const bounds = row.getBoundingClientRect();
-    if (bounds.top < view.top || bounds.bottom > view.bottom) {
-      this.list.scrollTop += bounds.top - view.top - view.height / 3;
-    }
-  }
-}
-
 export function renderTakes(takes, shown, selected, hasVideo) {
   const list = $("take-list");
   const fragment = document.createDocumentFragment();
@@ -174,7 +95,7 @@ export function renderTakes(takes, shown, selected, hasVideo) {
     checkbox.checked = selected.has(take.id);
     const name = document.createElement("span");
     name.textContent = take.label || (take.mode === "along" ? "Record Along take" :
-      take.mode === "own" ? "Own Words take" : "Dub take");
+      "Dub take");
     label.append(checkbox, name);
     const info = document.createElement("p");
     info.className = "small";
@@ -187,7 +108,7 @@ export function renderTakes(takes, shown, selected, hasVideo) {
     actions.className = "transport take-actions";
     for (const [action, title] of [
       ["voice", "Voice Only"], ["use", "Use for Comparison"], ["rename", "Rename"],
-      ["favorite", take.favorite ? "Favorited" : "Favorite"], ["download", "Download"], ["delete", "Delete"],
+      ["favorite", take.favorite ? "Favorited" : "Favorite"], ["download", "Download"], ["backup", "Backup"], ["delete", "Delete"],
     ]) {
       const button = document.createElement("button");
       button.textContent = title;

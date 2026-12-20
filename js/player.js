@@ -1,3 +1,4 @@
+import { markRate, anchorAt, mappedTime } from "./sync-map.js";
 import { TimelineAudio } from "./timeline-audio.js";
 import { cycleCount, recordingOnset, speakingWindow, validRange, voiceTime } from "./segments.js";
 import { abortable, browserClock, cancelled, seekTo, waitForEvent } from "./media-utils.js";
@@ -155,7 +156,7 @@ export class PracticePlayer {
     const along = mode === "along";
     const keepVideo = free && start === undefined && !this.video.paused &&
       !this.video.seeking && !this.run?.mute;
-    const recordingRate = along ? rate ?? (keepVideo ? this.video.playbackRate : this.settings().speed) : 1;
+    const recordingRate = free || along ? rate ?? (keepVideo ? this.video.playbackRate : this.settings().speed) : 1;
     return this.start(async run => {
       run.mute = !along;
       run.rate = recordingRate;
@@ -166,8 +167,13 @@ export class PracticePlayer {
       const beforePlay = () => capture.start(run.signal);
       const onPlaying = videoStartedAt => {
         capture.onsetMs = recordingOnset(capture.startedAt, videoStartedAt);
+        if (recording.capture) {
+          capture.timeline = [];
+          markRate(capture.timeline, range.start, Math.max(0, -capture.onsetMs), recordingRate);
+          capture.range = { ...range, end: range.start };
+        }
       };
-      const recording = { along, rate: recordingRate };
+      const recording = { along, rate: recordingRate, capture: free && capture.elapsed ? capture : null };
       if (free) {
         if (this.video.ended) throw new Error("Seek to a position before the end of the video.");
         if (this.video.seeking) await waitForEvent(this.video, "seeked", { signal: run.signal });
@@ -194,7 +200,7 @@ export class PracticePlayer {
       const long = take?.recordingRange === "free";
       if (kind !== "original") await this.loadVoice(run, take);
       if (kind === "original" || kind === "sequence") {
-        await this.segment(run, range, { phase: "original", mute: false, rate, long });
+        await this.segment(run, range, { phase: "original", mute: false, rate, long, timeline: take?.timeline });
       }
       if (kind === "sequence") await this.delay(run, gap * 1000, "compare-gap");
       if (kind === "dub" || kind === "sequence") {
@@ -242,7 +248,7 @@ export class PracticePlayer {
   }
 
   async segment(run, range, {
-    phase, rate, mute, detail, take, beforePlay, onPlaying, long, keepVideo, recording,
+    phase, rate, mute, detail, take, beforePlay, onPlaying, long, keepVideo, recording, timeline = take?.timeline,
   }) {
     if (!validRange(range, this.video.duration, long ? Infinity : undefined)) {
       throw new Error(long ? "Seek to a playable position before recording." : "Select a playable segment of up to 120 seconds.");
@@ -267,12 +273,13 @@ export class PracticePlayer {
       await Promise.all([ready, abortable(playing, run.signal)]);
     }
     onPlaying?.(this.clock.now() - Math.max(0, this.video.currentTime - range.start) * 1000 / rate);
-    const result = await this.monitor(run, range, { phase, detail, take, recording });
+    const result = await this.monitor(run, range, { phase, detail, take, recording, timeline });
     this.video.pause();
     return result;
   }
 
-  monitor(run, range, { phase, detail, take, recording }) {
+  monitor(run, range, { phase, detail, take, recording, timeline }) {
+    const capture = recording?.capture;
     const { video, audio, clock } = this;
     return new Promise((resolve, reject) => {
       if (run.signal.aborted) return reject(cancelled());
@@ -289,14 +296,19 @@ export class PracticePlayer {
         : globalThis.cancelAnimationFrame?.bind(globalThis);
       const sync = take && new TimelineAudio(audio, {
         clock, duration: take.durationMs / 1000,
-        time: media => voiceTime(media.currentTime, range.start, take.onsetMs, take.offsetMs, take.rate),
-        rate: media => media.playbackRate / (take.rate ?? 1),
+        time: media => timeline ? mappedTime(take, media.currentTime) : voiceTime(media.currentTime, range.start, take.onsetMs, take.offsetMs, take.rate),
+        rate: media => timeline ? 1 : media.playbackRate / (take.rate ?? 1),
         onError: () => finish(new Error("The recorded audio could not play with the scene. Try My Voice Only.")),
       });
       const listeners = {
         timeupdate: check, ended: check, pause: onPause, playing: onPlay,
         seeking: onSeeking, seeked: onSeeked, waiting: onWaiting,
-        ratechange: () => { if (recording && video.playbackRate !== recording.rate) interrupt("speed changed"); },
+        ratechange: () => {
+          if (capture && !video.seeking) {
+            run.rate = video.playbackRate;
+            markRate(capture.timeline, video.currentTime, capture.elapsed(), run.rate);
+          } else if (recording && video.playbackRate !== recording.rate) interrupt("speed changed");
+        },
         error: () => finish(new Error("Video playback failed. Reopen the source video.")),
       };
       function finish(error, end = range.end, reason) {
@@ -320,20 +332,33 @@ export class PracticePlayer {
           return;
         }
         lastPosition = Math.max(lastPosition, video.currentTime);
+        if (capture) capture.range.end = lastPosition;
+        if (timeline) {
+          run.rate = anchorAt(timeline, video.currentTime).rate;
+          if (video.playbackRate !== run.rate) video.playbackRate = run.rate;
+        }
         if (!stalled) sync?.update(video);
       }
       function interrupt(reason) {
-        if (recording?.along && lastPosition > range.start) finish(null, lastPosition, reason);
+        if ((capture || recording?.along) && lastPosition > range.start) finish(null, lastPosition, reason);
         else finish(new Error(interruptMessage));
       }
       function onPause() {
         sync?.hold();
         check();
         if (finished) return;
-        if (recording) interrupt("video paused");
+        if (capture?.canPause) {
+          try { capture.pause(); report(true); } catch { interrupt("video paused"); }
+        } else if (recording) interrupt("video paused");
         else report(true);
       }
       function onPlay() {
+        if (capture?.pausedAt != null) {
+          try {
+            capture.resume();
+            markRate(capture.timeline, video.currentTime, capture.elapsed(), video.playbackRate);
+          } catch { interrupt("recorder could not resume"); return; }
+        }
         stalled = false;
         report(false);
         check();
@@ -352,7 +377,9 @@ export class PracticePlayer {
         sync?.hold();
         if (recording && !video.seeking) {
           check();
-          if (!finished) interrupt("video buffered");
+          if (!finished && capture?.canPause) {
+            try { capture.pause(); } catch { interrupt("video buffered"); }
+          } else if (!finished) interrupt("video buffered");
         }
       }
       function frameCheck() {

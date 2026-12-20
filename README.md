@@ -1,61 +1,52 @@
 # Shadow Dub Studio
 
-Practice spoken English with your own videos. Select a dialogue, listen, record your delivery, and compare it with the reference. Videos, soundtracks, subtitles, and microphone recordings are processed locally in the browser.
+[Open the player](https://bharath130606.github.io/shadow-dub-studio/) to watch a local video and record your voice alongside it. Files stay on your device. No account or backend is required.
 
-[Open Shadow Dub Studio](https://bharath130606.github.io/shadow-dub-studio/)
+## Record an episode
 
-## Everyday practice
+1. Choose **Open Video**.
+2. Select an English track under **Audio** or use **Open Audio** for a separate soundtrack.
+3. Choose **Open Subtitles** for a UTF-8 SRT or WebVTT file. You can record without subtitles.
+4. Enter fullscreen with **F**.
+5. Use **CC** for subtitle size, colors, position, timestamps and timing. Choose a speed from 0.50× to 1.50×.
+6. Seek anywhere and press **Record Along**. Allow microphone access if prompted.
+7. Watch and speak naturally. The player shows seven lines by default and highlights speech as it happens.
+8. Choose **Stop Recording** whenever you like. Recording also stops at the end of the video.
+9. Choose **Video + My Voice** to replay with your own voice and the recorded speed changes.
+10. Choose **Save Recording** to keep the take in this browser or **Continue Watching** to resume the episode where recording stopped.
 
-1. Load an episode and matching subtitles.
-2. Select English under **Audio Track**, or choose **Load External Audio** and open a separate English soundtrack.
-3. Connect headphones.
-4. Select a dialogue line or choose **Free Recording**.
-5. Press **Record Along**.
-6. Listen and speak with the character.
-7. Press **Stop Recording**. Selected scenes also stop at their end.
-8. Press **My Voice Only**.
-9. Use **Compare A → B** to hear the reference and then your delivery.
-10. Press **Record Again** or **Save Recording**.
+You can open files in any order or drop them onto the player. Click a transcript line to seek. Scroll to look ahead, then use **Return to current line** to resume following. The search icon opens search and bookmarks. In fullscreen, move the pointer or tap to bring controls back.
 
-English audio must already exist in the video or in a separate audio file. English subtitles cannot create an English dub.
+## Audio and review
 
-## Choose and synchronize reference audio
+- Use headphones to prevent sound leaking into the microphone. Recording requires HTTPS or localhost, permission and MediaRecorder support. Use **Microphone → Test Microphone** to check the input and reveal available devices. The recorder receives only the selected microphone.
+- **Record Dub** silences the soundtrack. Play/pause controls both the episode and recording on supported browsers. Seeking is locked during recording. Change speed at any time while recording.
+- **My Voice Only** works without the video. **Original Audio** plays the selected soundtrack. **Compare A → B** plays the reference followed by your voice. **Record Again** starts another take from the same position.
+- Use **…** in review to download the original microphone audio, adjust **Voice Timing**, discard an unsaved take or relink a renamed video of matching duration. Positive timing offsets delay the corresponding track. Voice, subtitle and external audio offsets are independent.
+- English is preferred when track metadata identifies it. Selecting another known language updates that preference. **Settings** can disable automatic selection. External audio takes priority until you choose **Use Embedded** or remove the file. Short soundtracks leave the rest of the video silent.
+- H.264/AAC MP4 has broad support. WebM, MKV and available audio tracks depend on browser codecs. Local extraction supports continuous AAC-LC in ordinary unencrypted, unfragmented MP4 and compatible MKV files. For other tracks, try a separate browser-playable audio file. Burned-in subtitles stay visible.
 
-- **Audio Track** shows the tracks the browser exposes and the tracks the studio can identify by inspecting the local container. English is preferred when its track metadata identifies it. Pick a different known language to remember that preference, or turn off automatic audio preference in **Practice Settings**. Tracks without useful metadata get a numbered label.
-- Chrome and Edge may hide embedded tracks. The studio can extract AAC-LC from ordinary unencrypted, unfragmented MP4 files and supported local MKV files. MKV extraction supports continuous AAC-LC tracks with an AudioSpecificConfig and standard timing, including Xiph, fixed and EBML lacing. Video must already be playable in the browser. Fragmented MP4, encrypted or compressed Matroska audio, discontinuous timelines, unusual AAC profiles, DTS, AC-3 and E-AC-3 are outside local extraction support. A browser may offer some of those codecs through its own native track support.
-- If a track is unavailable, **Load External Audio** accepts browser-supported M4A, AAC, MP3, WAV, Ogg, and WebM audio. The selected filename appears next to the controls. **Return to Original Audio** restores your embedded selection and **Remove External Audio** unloads the separate file.
-- **External Audio Timing** adjusts sync in 50 ms steps or by a signed value from −10,000 to +10,000 ms. Positive values play the soundtrack later. The video controls timing when you seek, change speed, or loop. Subtitle Timing and Voice Timing have separate offsets. Reselect your files after reopening. The studio remembers the external correction for that video.
-
-## Record and review
-
-| Mode | What to do |
-| --- | --- |
-| Listen & Imitate | Listen for rhythm and stress, then speak along with the reference. |
-| Listen & Repeat | Listen, then repeat during the speaking window. Adjust the extra time in Practice Settings. |
-| Record Dub | Record your microphone over the muted scene at 1.00×. |
-| Record Along | Listen to the selected reference while recording your microphone at the current playback speed. |
-| Own Words Challenge | Record your version of a muted scene with the dialogue hidden. Select **Reveal Dialogue** to check it. |
-
-**Selected Scene** can use a single line, a range made with **Range Start** and **Range End** or Shift-click, or a manual **Set A** / **Set B** segment. Segments can be up to 120 seconds, including padding. Enable the optional countdown in Practice Settings. **Free Recording** starts from the current position when the microphone is ready, works without subtitles, and stops when you choose **Stop Recording** or the video ends. A seek, pause, speed change, or buffering interruption can end the take at the last usable position.
-
-Recording requires HTTPS or localhost, microphone permission, and MediaRecorder. **Test Microphone** shows the input level. After granting permission, choose a laptop or headset microphone in **Microphone** when the browser offers device selection. Use headphones to prevent the microphone picking up video sound. The recording contains the microphone input. Speakers can still leak sound into the microphone acoustically.
-
-**My Voice Only** has its own playback, seek, and volume controls where provided by the browser. It works for saved takes without the video. **Original Audio** plays the current reference and **Video + My Voice** mutes the reference while playing your aligned voice. **Compare A → B** plays both in sequence at the captured speed and boundaries. Older v1.0 takes still play at 1.00×. Use **Voice Timing** to compensate for microphone latency in 50 ms steps or by a signed offset from −3,000 to +3,000 ms. Positive values play your voice later.
+## Keyboard shortcuts
 
 | Key | Action |
 | --- | --- |
-| Space / Left / Right | Play or pause / previous line / next line |
-| R / L / M / S | Replay segment / toggle loop / toggle original mute / toggle subtitles |
-| D / A / X / V | Record Dub or stop a take / Record Along / Stop Recording / My Voice Only |
-| 1 / 2 / 3 | Original Audio / Video + My Voice / Compare A → B |
-| F / Escape | Toggle bookmark / stop or cancel the current activity |
+| Space | Play or pause |
+| F / Escape | Toggle fullscreen / close panel or exit fullscreen |
+| R / D | Start Record Along or stop recording / start Record Dub |
+| V / M | Video + My Voice / My Voice Only |
+| S / + / − | Toggle subtitles / increase size / decrease size |
+| [ / ] | Slower / faster |
+| Left / Right | Seek five seconds backward / forward when permitted |
 
-## Files, saved takes, and offline use
+## Storage and offline use
 
-- MP4 with H.264 video and AAC audio has broad playback support. WebM and MKV playback depend on the browser and codecs. Use UTF-8 SRT or WebVTT subtitles. On desktop you can also drop the video and subtitles onto the studio.
-- **Saved Takes** lets you rename, favorite, download, filter, and delete takes stored in IndexedDB. If a video was renamed and no longer matches its saved metadata, use **Relink to Open Video**. Mobile browsers may stop recording when you switch apps or lock the screen.
-- Visit once on HTTPS or localhost to cache the studio for offline reopening. Close other studio tabs and reopen after a deployed update so the new service worker can take control. Reselect the video, subtitles, and any external soundtrack from your device.
-- v1.0 recordings, preferences, bookmarks, and JSON backups still work. JSON backups preserve new take metadata and can include your recorded voice. The video and external soundtrack are represented by metadata only. If a full export would exceed 48 MiB, export a single project, choose metadata only, or download large voice recordings individually. A metadata-only restore retains matching voice recordings already in the browser.
+Open once online over HTTPS or localhost to cache the player. Close all studio tabs and reopen online to finish an update. Reselect your local files after reopening. Source videos and soundtracks are never saved by the app.
+
+Recording uses compressed audio chunks in IndexedDB. At 64 kbps, allow about 29 MB per hour plus room for finalization and backups. Actual rates, quota and microphone latency vary. Keep the tab in front and the screen awake, especially on mobile. A browser without container fullscreen uses the viewport. A browser without reliable recorder pause may end the take on interruption.
+
+After interruption, check **Saved Recordings → Review unsaved audio**. Only committed chunks can be recovered. A partial file may be unplayable. If storage fills, download the audio before leaving. Clearing site data, private browsing or browser eviction can remove local recordings.
+
+**Saved Recordings** lets you play, rename, favorite, download, back up and delete individual recordings. **Settings → Backup and Restore** exports a library or video project and imports JSON backups, including v1.0 and v1.1. Check the replacement scope before restoring. Metadata-only restore retains existing audio. JSON files are limited to 48 MiB. Use individual audio downloads for larger recordings. Keep backups private.
 
 ## GitHub Pages and tests
 
@@ -75,3 +66,5 @@ Run the logic suite with Node.js 20 or later and the media suite with Python Pla
 node --test
 python3 tests/browser.py
 ```
+
+Set `SHADOW_SCREENSHOTS` to a local output directory for synthetic browser captures. The Node suite simulates 30- and 90-minute sessions. The browser suite uses short media and a synthetic microphone.

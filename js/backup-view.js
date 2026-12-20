@@ -81,12 +81,12 @@ export function attachBackups({ library, storage, getSettings, currentVideo, flu
       const backup = await inspectBackup(file);
       const size = bytesLabel(file.size);
       const scopeText = backup.videoId ? "this video project" : "the complete library";
-      const replacement = backup.includesAudio ?
+      const replacement = backup.scope === "recording" ? "Restore only this recording, replacing the same recording if present." : backup.includesAudio ?
         "Replace " + scopeText + " with this backup. Reopen the original video to compare restored recordings." :
-        "Replace practice metadata for " + scopeText + ". Existing audio will be kept and matching take metadata will be updated.";
+        "Replace metadata for " + scopeText + ". Existing audio will be kept and matching take metadata will be updated.";
       const { action } = await ask({
         title: "Restore backup?",
-        message: backup.projects.length + " practice projects · " + backup.takes.length + " take records · " + size +
+        message: backup.projects.length + " projects · " + backup.takes.length + " take records · " + size +
           ". " + (backup.includesAudio ? "" : "This backup contains no audio. ") + replacement,
         actions: [{ action: "restore", label: "Restore Backup", danger: true }, { action: "cancel", label: "Cancel" }],
       });
@@ -99,7 +99,7 @@ export function attachBackups({ library, storage, getSettings, currentVideo, flu
   $("reset-data").addEventListener("click", () => run(async () => {
     const { action } = await ask({
       title: "Reset Shadow Dub Studio?",
-      message: "This removes your saved and unsaved takes, practice projects, bookmarks and preferences from this browser. Type RESET to confirm.",
+      message: "This removes your saved and unsaved takes, projects, bookmarks and preferences from this browser. Type RESET to confirm.",
       actions: [{ action: "reset", label: "Reset Studio Data", danger: true }, { action: "cancel", label: "Cancel" }],
       input: { label: "Type RESET", check: value => value === "RESET" },
     });

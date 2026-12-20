@@ -3,7 +3,7 @@ import { MAX_EXTERNAL_OFFSET_MS, MAX_SUBTITLE_OFFSET_MS, MAX_VOICE_OFFSET_MS, va
 import { audioExtension } from "./recording.js";
 
 export const APP_ID = "shadow-dub-studio";
-const DATABASE_VERSION = 1;
+const DATABASE_VERSION = 2;
 const SCHEMA_VERSION = 1;
 const PREF_KEY = `${APP_ID}:preferences`;
 const BACKUP_KEY = `${APP_ID}:last-backup`;
@@ -73,9 +73,11 @@ function openLibrary(indexedDB) {
   return new Promise((resolve, reject) => {
     if (!indexedDB) return reject(new Error("IndexedDB is unavailable."));
     const request = indexedDB.open(APP_ID, DATABASE_VERSION);
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = event => {
       const db = request.result;
-      for (const name of ["takes", "projects"]) {
+      db.createObjectStore("drafts", { keyPath: "id" });
+      db.createObjectStore("chunks", { keyPath: ["id", "sequence"] });
+      if (!event?.oldVersion) for (const name of ["takes", "projects"]) {
         db.createObjectStore(name, { keyPath: "id" }).createIndex("video", "video.id");
       }
     };
@@ -87,6 +89,10 @@ function openLibrary(indexedDB) {
     request.onblocked = () => reject(new Error("Close other studio tabs and reopen the library."));
     request.onerror = () => reject(request.error);
   });
+}
+
+function chunkRange(id) {
+  return IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER]);
 }
 
 export class Library {
@@ -116,6 +122,31 @@ export class Library {
 
   getAll(name) {
     return this.transact([name], "readonly", tx => tx.objectStore(name).getAll());
+  }
+
+  // A committed header always describes a contiguous prefix including chunk zero.
+  appendChunk(header, sequence, blob) {
+    return this.transact(["drafts", "chunks"], "readwrite", tx => {
+      tx.objectStore("chunks").add({ id: header.id, sequence, blob });
+      tx.objectStore("drafts").put({ ...header, count: sequence + 1 });
+    });
+  }
+
+  async recover({ count, ...header }) {
+    const parts = await this.transact(["chunks"], "readonly", tx =>
+      tx.objectStore("chunks").getAll(chunkRange(header.id)));
+    if (!count || parts.length !== count || parts.some((part, i) => part.sequence !== i)) {
+      throw new Error("Some audio chunks are missing. The stored data has been kept.");
+    }
+    return { ...header, blob: new Blob(parts.map(part => part.blob), { type: header.mimeType }) };
+  }
+
+  finishDraft(id, take) {
+    return this.transact(["drafts", "chunks", "takes"], "readwrite", tx => {
+      if (take) tx.objectStore("takes").put(take);
+      tx.objectStore("drafts").delete(id);
+      tx.objectStore("chunks").delete(chunkRange(id));
+    });
   }
 
   putTake(take) {
@@ -153,6 +184,11 @@ export class Library {
     return this.transact(["takes", "projects"], "readwrite", tx => {
       const takes = tx.objectStore("takes");
       const projects = tx.objectStore("projects");
+      if (backup.scope === "recording") {
+        const { bytes, ...take } = backup.takes[0];
+        takes.put(take);
+        return;
+      }
       replaceRecords(projects, backup.videoId, backup.projects);
       if (backup.includesAudio) {
         if (backup.videoId !== null) {
@@ -183,7 +219,9 @@ export class Library {
   }
 
   reset() {
-    return this.transact(["takes", "projects"], "readwrite", tx => {
+    return this.transact(["takes", "projects", "drafts", "chunks"], "readwrite", tx => {
+      tx.objectStore("drafts").clear();
+      tx.objectStore("chunks").clear();
       tx.objectStore("takes").clear();
       tx.objectStore("projects").clear();
     });
@@ -210,18 +248,18 @@ function replaceRecords(store, videoId, records) {
 export function storageError(error) {
   return error?.name === "QuotaExceededError"
     ? "Browser storage is full. Download your take or remove saved takes to free space."
-    : "The browser could not write to the practice library. Keep this tab open and download any unsaved take.";
+    : "The browser could not write to the recording library. Keep this tab open and download any unsaved take.";
 }
 
-function backupHeader({ settings, projects, videoId, includesAudio, exportedAt }) {
+function backupHeader({ settings, projects, videoId, includesAudio, exportedAt, scope }) {
   return {
-    app: APP_ID, version: SCHEMA_VERSION, exportedAt, scope: videoId === null ? "complete" : "project",
+    app: APP_ID, version: SCHEMA_VERSION, exportedAt, scope: scope ?? (videoId === null ? "complete" : "project"),
     videoId, includesAudio, preferences: preferences(settings), projects,
   };
 }
 
-export function backupEstimate({ settings, projects, takes, videoId = null, includesAudio = true, exportedAt = new Date().toISOString() }) {
-  const header = backupHeader({ settings, projects, videoId, includesAudio, exportedAt });
+export function backupEstimate({ scope, settings, projects, takes, videoId = null, includesAudio = true, exportedAt = new Date().toISOString() }) {
+  const header = backupHeader({ settings, projects, videoId, includesAudio, exportedAt, scope });
   const encoder = new TextEncoder();
   const size = json => encoder.encode(JSON.stringify(json)).byteLength;
   return size(header) + takes.reduce((total, { blob, ...metadata }) =>
@@ -237,8 +275,8 @@ function encode(bytes) {
   return parts.join("");
 }
 
-export async function exportBackup({ settings, projects, takes, videoId = null, includesAudio = true, exportedAt = new Date().toISOString() }) {
-  const input = { settings, projects, takes, videoId, includesAudio, exportedAt };
+export async function exportBackup({ scope, settings, projects, takes, videoId = null, includesAudio = true, exportedAt = new Date().toISOString() }) {
+  const input = { scope, settings, projects, takes, videoId, includesAudio, exportedAt };
   if (backupEstimate(input) > MAX_BACKUP_BYTES || (includesAudio && takes.some(take => take.blob.size > MAX_TAKE_BYTES))) {
     throw new Error("This backup exceeds the export limit. Export a single project or choose metadata only.");
   }
@@ -248,7 +286,15 @@ export async function exportBackup({ settings, projects, takes, videoId = null, 
     if (index) parts.push(",");
     const metadata = JSON.stringify({ ...take, bytes: blob.size });
     if (!includesAudio) parts.push(metadata);
-    else parts.push(metadata.slice(0, -1), ',"audio":"', encode(new Uint8Array(await blob.arrayBuffer())), '"}');
+    else {
+      parts.push(metadata.slice(0, -1), ',"audio":"');
+      // Multiples of three keep intermediate base64 blocks unpadded.
+      const step = 3 * 256 * 1024;
+      for (let at = 0; at < blob.size; at += step) {
+        parts.push(new Blob([encode(new Uint8Array(await blob.slice(at, at + step).arrayBuffer()))]));
+      }
+      parts.push('"}');
+    }
   }
   parts.push("]}");
   return { blob: new Blob(parts, { type: "application/json" }), exportedAt };
@@ -354,7 +400,7 @@ function checkedTake(take, includesAudio) {
   }
   const optional = {
     rate: value => numeric(value, 0.25, 4),
-    recordingRange: value => value === "scene" || (value === "free" && take.mode === "along"),
+    recordingRange: value => value === "scene" || (value === "free" && ["along", "dub"].includes(take.mode)),
     referenceType: value => ["embedded", "extracted", "external"].includes(value),
     referenceLanguage: value => typeof value === "string" && /^(?:[a-z]{2,3})?$/.test(value),
     externalOffsetMs: value => integer(value, -MAX_EXTERNAL_OFFSET_MS, MAX_EXTERNAL_OFFSET_MS),
@@ -369,6 +415,17 @@ function checkedTake(take, includesAudio) {
     if (!Object.hasOwn(take, key)) continue;
     if (!check(take[key])) throw new Error("Invalid recording metadata.");
     result[key] = take[key];
+  }
+  if (Object.hasOwn(take, "timeline")) {
+    const points = take.timeline;
+    if (!Array.isArray(points) || !points.length || points.length > 100000 ||
+        points.some((point, i) => !object(point) || !numeric(point.source, take.range.start, take.range.end) ||
+          !integer(point.elapsedMs, 0, take.durationMs) || !numeric(point.rate, .25, 4) ||
+          (i === 0 ? point.source !== take.range.start || point.rate !== take.rate :
+            point.source <= points[i - 1].source || point.elapsedMs < points[i - 1].elapsedMs))) {
+      throw new Error("Invalid recording timeline.");
+    }
+    result.timeline = points.map(point => fields(point, ["source", "elapsedMs", "rate"]));
   }
   if (includesAudio) result.blob = decodeAudio(take.audio, take.mimeType, take.bytes);
   else if (Object.hasOwn(take, "audio")) throw new Error("Unexpected audio in a metadata-only backup.");
@@ -386,7 +443,9 @@ export async function inspectBackup(file) {
       typeof input.includesAudio !== "boolean" || !Array.isArray(input.projects) || !Array.isArray(input.takes) ||
       input.projects.length > 20000 || input.takes.length > 20000 ||
       (input.scope === "complete" ? input.videoId !== null :
-        input.scope !== "project" || !validSourceId(input.videoId))) {
+        input.scope === "recording" ? input.videoId !== null || !input.includesAudio ||
+          input.projects.length !== 0 || input.takes.length !== 1 :
+          input.scope !== "project" || !validSourceId(input.videoId))) {
     throw new Error("The backup metadata is invalid.");
   }
   const projects = input.projects.map(checkedProject);
@@ -397,5 +456,5 @@ export async function inspectBackup(file) {
       throw new Error("The backup contains duplicate IDs or mismatched projects.");
     }
   }
-  return { ...fields(input, ["exportedAt", "videoId", "includesAudio"]), preferences: preferences(input.preferences), projects, takes };
+  return { ...fields(input, ["scope", "exportedAt", "videoId", "includesAudio"]), preferences: preferences(input.preferences), projects, takes };
 }
