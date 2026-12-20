@@ -1,6 +1,7 @@
 import { DEFAULTS, MODES, preferences, validatePreferences } from "./settings.js";
 import { CueTimeline } from "./subtitles.js";
-import { clamp, formatTime, MAX_SUBTITLE_OFFSET_MS, MAX_VOICE_OFFSET_MS, practiceRange } from "./segments.js";
+import { clamp, formatTime, MAX_EXTERNAL_OFFSET_MS, MAX_SUBTITLE_OFFSET_MS, MAX_VOICE_OFFSET_MS, practiceRange } from "./segments.js";
+import { ReferenceAudio, languageName } from "./reference-audio.js";
 import { PracticePlayer } from "./player.js";
 import { Microphone, VoiceCapture, recordingFilename } from "./recording.js";
 import { Library, createTake, plausibleSource, projectId, readPreferences, resetPreferences, sameSource, storageError, writePreferences } from "./storage.js";
@@ -31,6 +32,9 @@ let focusCue = null;
 let rangeAnchor = null;
 let bookmarks = new Set();
 let subtitleOffset = 0;
+let externalOffsetMs = 0;
+let externalName = null;
+let microphoneDevice = "";
 let ownWordsRevealed = false;
 let activeTake = null;
 let takeSaved = false;
@@ -51,7 +55,18 @@ const instructions = {
   own: "Say what the character means in your own words over the muted scene.",
 };
 
+const reference = new ReferenceAudio(video, $("reference-audio"), {
+  preferences: () => settings,
+  onChange: renderReference,
+  onLanguage: preferredAudioLanguage => updateSettings({ preferredAudioLanguage }),
+  locked: () => mic?.kind === "record",
+  onPlaybackError: () => {
+    if (mic?.kind === "record") cancelMicrophone("The reference audio failed. The previous take is still available.", "error");
+  },
+});
+
 const player = new PracticePlayer(video, audio, {
+  reference,
   settings: () => settings,
   onState: state => { playback = state; renderActivity(); renderControls(); },
   onError: message => notice(message, "error"),
@@ -107,6 +122,8 @@ function renderSettings() {
     else field.value = value;
   }
   $("subtitle-offset").value = subtitleOffset;
+  text("audio-preference", "Automatically prefer " + (languageName(settings.preferredAudioLanguage) ||
+    settings.preferredAudioLanguage) + " audio");
   $("voice-offset").value = activeTake?.offsetMs ?? 0;
   text("mode-instruction", instructions[settings.mode]);
   renderControls();
@@ -125,6 +142,9 @@ function renderControls() {
   const playsVoice = playback.phase === "voice";
   const canPlay = !locked && !capturing && (ready || playsVoice || activity);
   const canChangeScene = !locked && ready && !capturing;
+  const canRecord = canChangeScene && !mic && !reference.busy;
+  const free = settings.recordingRange === "free";
+  const lockedAudio = !canChangeScene;
   const disabled = {
     "open-video": locked, "open-subtitles": locked, "play-segment": !canPlay,
     "replay-segment": !canChangeScene || !range, "stop-activity": !activity && !mic && video.paused,
@@ -135,7 +155,14 @@ function renderControls() {
     "set-a": !canChangeScene, "set-b": !canChangeScene,
     bookmark: locked || current === null, "range-start": locked || current === null,
     "range-end": locked || current === null || rangeAnchor === null,
-    record: !canChangeScene || (!range && !canDub) || Boolean(mic), "test-microphone": locked || capturing,
+    record: !canRecord || (!range && !(canDub && activeTake.recordingRange !== "free")),
+    "record-along": !canRecord || (free ? video.ended : !range && !(canDub && activeTake.recordingRange !== "free")),
+    "record-again": !canRecord || !canDub, "recording-range": locked || capturing,
+    "microphone-device": Boolean(mic) || locked, "test-microphone": locked || capturing,
+    "audio-track": lockedAudio || reference.options.length === 0, "load-external": lockedAudio,
+    "use-external": lockedAudio, "return-embedded": lockedAudio, "remove-external": lockedAudio,
+    "original-volume": locked || capturing, "external-offset": lockedAudio,
+    "external-earlier": lockedAudio, "external-later": lockedAudio, "external-reset": lockedAudio,
     "stop-recording": mic?.finishing || mic?.capture?.state !== "recording",
     original: !canChangeScene || !comparisonRange(), "my-dub": !canChangeScene || !canDub,
     "voice-only": locked || capturing || !activeTake, compare: !canChangeScene || !canDub,
@@ -146,7 +173,7 @@ function renderControls() {
   for (const [id, value] of Object.entries(disabled)) $(id).disabled = Boolean(value);
   const paused = playback.paused ?? (playsVoice ? audio.paused : (activity ? false : video.paused));
   text("play-segment", (activity || !video.paused) ? (paused ? "Resume" : "Pause") : (range ? "Play Segment" : "Play Video"));
-  text("record", activeTake && canDub ? "Retake" : settings.mode === "own" ? "Record Own Words" : "Record Dub");
+  text("record", settings.mode === "own" ? "Record Own Words" : "Record Dub");
   text("test-microphone", mic?.kind === "test" ? "Stop Mic Test" : "Test Microphone");
   $("stop-recording").hidden = !capturing || mic.finishing || mic.capture?.state !== "recording";
   $("cancel-recording").hidden = !capturing;
@@ -159,6 +186,8 @@ function renderControls() {
   text("take-info", activeTake ? [
     activeTake.label || (takeSaved ? "Saved take" : "Unsaved take"),
     activeTake.video.name, formatRange(activeTake.range),
+    activeTake.mode === "along" ? "Record Along · " + (activeTake.recordingRange === "free" ? "Free Recording" : "Selected Scene") +
+      " · " + (activeTake.rate ?? 1).toFixed(2) + "×" : "",
     canDub ? "" : "Open the source video for comparison",
   ].filter(Boolean).join(" · ") : "");
   toggleButton("bookmark", mark, mark ? "Remove Bookmark" : "Bookmark Line");
@@ -181,13 +210,19 @@ function renderActivity() {
     idle: video.paused ? "Ready" : "Playing video",
     loading: "Preparing media", listen: "Listen", turn: "Your turn",
     gap: "Next repetition", countdown: "Get ready", recording: "Recording",
-    original: "A · Original", dub: "B · My Dub", "compare-gap": "Switching to My Dub", voice: "Voice Only",
+    original: "A · Original", dub: "B · My Dub", "compare-gap": "Switching to My Dub", voice: "My Voice Only",
   }[phase];
   let visualPhase = phase;
   if (phase === "idle" && mic) {
-    label = mic.finishing ? "Finishing recording" : mic.session ? "Testing microphone" : "Waiting for microphone";
-    visualPhase = mic.finishing ? "finalizing" : mic.session ? "mic-test" : "mic-request";
+    label = mic.finishing ? "Finishing recording" : mic.kind === "record" ? "Preparing microphone" :
+      mic.session ? "Testing microphone" : "Waiting for microphone";
+    visualPhase = mic.finishing ? "finalizing" : mic.kind === "test" && mic.session ? "mic-test" : "mic-request";
   }
+  if (mic?.kind === "record" && ["recording", "countdown"].includes(phase)) {
+    label += (mic.mode === "along" ? " Along" : mic.mode === "own" ? " Own Words" : " Dub") +
+      " · " + mic.reference.label + (mic.mode === "along" ? "" : " muted");
+  }
+  audio.hidden = phase !== "voice";
   if (paused) label += " · Paused";
   if (cycle && cycles > 1) label += " · " + (Number.isFinite(cycles) ? cycle + "/" + cycles : "Repeat " + cycle);
   if (seconds !== undefined) label += " · " + seconds + " s";
@@ -202,6 +237,48 @@ function renderSources() {
   text("video-info", videoSource ? videoSource.name + " · " + formatTime(videoSource.duration) : "No video loaded");
   text("subtitle-info", subtitleSource ? subtitleSource.name + " · " + cues().length + " usable lines" +
     (skippedCues ? " · Skipped " + skippedCues + " malformed cues" : "") : "No subtitles loaded");
+}
+
+function renderReference() {
+  const select = $("audio-track");
+  const options = reference.options.map(option => new Option(option.label +
+    (!option.native && (!option.extract || !$("reference-audio").canPlayType(option.mime))
+      ? " · " + option.codec + " (unavailable)" : ""), option.key));
+  const selected = options.some(option => option.value === reference.embeddedKey) ? reference.embeddedKey : "";
+  if (!selected) options.unshift(new Option("Video default", ""));
+  if (select.length !== options.length || options.some((option, index) =>
+    select.options[index].value !== option.value || select.options[index].text !== option.text)) {
+    select.replaceChildren(...options);
+  }
+  if (select.value !== selected) select.value = selected;
+
+  const status = reference.status();
+  const active = reference.side?.type === "external";
+  const reselection = externalName && !reference.external ? "Reselect external audio: " + externalName + "." : "";
+  const source = active ? "External audio active · " + reference.side.name : reselection;
+  const message = [source, reference.message].filter(Boolean).join(" ");
+  text("track-status", status);
+  $("track-status").hidden = !status;
+  text("reference-status", message);
+  $("reference-status").hidden = !message;
+  $("use-external").hidden = !reference.external || active;
+  $("return-embedded").hidden = !active;
+  $("remove-external").hidden = !reference.external && !externalName;
+  $("external-timing").hidden = !reference.external && !externalName;
+  renderControls();
+}
+
+async function refreshMicrophones() {
+  const devices = await microphone.devices();
+  const select = $("microphone-device");
+  const options = [new Option("System default", ""), ...devices.map((device, index) =>
+    new Option(device.label || "Microphone " + (index + 1), device.deviceId))];
+  if (microphoneDevice && !devices.some(device => device.deviceId === microphoneDevice)) {
+    options.push(new Option("Selected microphone unavailable", microphoneDevice));
+  }
+  select.replaceChildren(...options);
+  select.value = microphoneDevice;
+  $("microphone-label").hidden = !devices.length && !microphoneDevice;
 }
 
 function refreshTakes() {
@@ -242,6 +319,7 @@ async function flushProject() {
   const snapshot = {
     id: projectId(videoSource, subtitleSource), video: videoSource, subtitle: subtitleSource, position,
     selection, subtitleOffset, bookmarks: [...bookmarks], settings: { ...settings }, updatedAt: new Date().toISOString(),
+    ...(videoSource ? { externalOffsetMs, externalName } : {}),
   };
   storedPosition = position;
   projects = [snapshot, ...projects.filter(project => project.id !== snapshot.id)];
@@ -262,7 +340,14 @@ function restoreProject({ restorePosition = false } = {}) {
   const subtitleOnly = subtitleSource && projects.find(project => project.id === projectId(null, subtitleSource));
   const track = match ?? subtitleOnly;
   settings = preferences(match?.settings ?? latestForVideo?.settings ?? settings);
+  settings.autoAudioLanguage = globalSettings.autoAudioLanguage;
+  settings.preferredAudioLanguage = globalSettings.preferredAudioLanguage;
   subtitleOffset = track?.subtitleOffset ?? 0;
+  externalOffsetMs = latestForVideo?.externalOffsetMs ?? 0;
+  externalName = reference.external?.name ?? latestForVideo?.externalName ?? null;
+  $("external-offset").value = externalOffsetMs;
+  reference.setOffset(externalOffsetMs);
+  renderReference();
   bookmarks = new Set((track?.bookmarks ?? []).filter(index => cues()[index]));
   selection = match?.selection ?? (track?.selection?.type === "cues" ? track.selection : null);
   if (selection?.type === "cues" && (!cues()[selection.first] || !cues()[selection.last])) selection = null;
@@ -300,6 +385,7 @@ function updateSettings(changes) {
   if (Object.hasOwn(changes, "mode")) renderTranscript();
   else renderDialogue();
   if (["before", "after"].some(key => Object.hasOwn(changes, key)) && $("take-filter").value === "segment") refreshTakes();
+  if (Object.hasOwn(changes, "autoAudioLanguage")) reference.setAutomatic(settings.autoAudioLanguage);
   void flushProject();
 }
 
@@ -375,7 +461,7 @@ async function navigate(task, { protect = true } = {}) {
 }
 
 function selectCue(index, extend = false) {
-  if (!cues()[index]) return;
+  if (!cues()[index] || mic?.kind === "record") return;
   const anchor = extend ? (rangeAnchor ?? currentCue() ?? index) : index;
   const next = { type: "cues", first: Math.min(anchor, index), last: Math.max(anchor, index) };
   const changed = selection?.type !== "cues" || selection.first !== next.first || selection.last !== next.last;
@@ -456,11 +542,15 @@ async function loadFiles(videoFile, subtitlesFile) {
     }
     if (videoFile) {
       videoSource = null;
+      externalName = null;
+      externalOffsetMs = 0;
+      reference.reset();
       changed = true;
       renderSources();
       try { videoSource = await localVideo.open(videoFile); } catch (error) { errors.push(error.message); }
     }
     if (changed) restoreProject({ restorePosition: Boolean(videoFile) });
+    if (videoFile && videoSource) void reference.open(videoFile);
     if (errors.length) notice(errors.join(" "), "error");
   });
 }
@@ -497,7 +587,7 @@ function compare(kind) {
   if (!range) return;
   cancelMicrophone();
   notice("");
-  void player.compare(range, activeTake, kind, settings.compareGap);
+  void player.compare(range, sameSource(activeTake, videoSource) ? activeTake : null, kind, settings.compareGap);
 }
 
 function playVoice(take) {
@@ -531,6 +621,7 @@ function stopEverything() {
 
 function requestMic(state) {
   return microphone.acquire(state.controller.signal, {
+    deviceId: microphoneDevice,
     level: value => { $("mic-level").value = value; },
     interrupted: message => {
       if (mic === state) cancelMicrophone(message, "error");
@@ -550,6 +641,7 @@ async function testMicrophone() {
   try {
     state.session = await requestMic(state);
     if (mic !== state) return;
+    void refreshMicrophones();
     renderActivity();
     notice("Speak into the microphone and watch the level. The test ends after eight seconds.");
     state.timer = setTimeout(() => cancelMicrophone("Microphone test ended."), 8000);
@@ -558,9 +650,13 @@ async function testMicrophone() {
   }
 }
 
-async function startRecording() {
-  const range = comparisonRange();
-  if (!range || mic || navigationBusy || libraryBusy) return;
+async function startRecording(kind = "dub", retake = null) {
+  const free = kind === "along" && (retake?.recordingRange ?? settings.recordingRange) === "free";
+  const sameVideoTake = sameSource(activeTake, videoSource) && activeTake.recordingRange !== "free";
+  const range = retake ? { start: retake.range.start, end: retake.sceneEnd ?? retake.range.end } :
+    segment() ?? (sameVideoTake ? activeTake.range : null);
+  if (!videoSource || (!free && !range) || (free && video.ended && !retake) ||
+      mic || reference.busy || navigationBusy || libraryBusy) return;
   if (typeof MediaRecorder !== "function") {
     notice("This browser does not support microphone recording. You can still use the listening modes.", "error");
     return;
@@ -573,20 +669,22 @@ async function startRecording() {
   } finally {
     navigationBusy = false;
   }
-  if (!approved) { renderControls(); return; }
-  if (settings.mode === "imitate" || settings.mode === "repeat") updateSettings({ mode: "dub" });
+  if (!approved || reference.busy) { renderControls(); return; }
+  const mode = kind === "along" ? "along" : (retake?.mode ?? (settings.mode === "own" ? "own" : "dub"));
+  if (mode !== "along" && settings.mode !== mode) updateSettings({ mode });
   const source = videoSource;
   const subtitle = subtitleSource;
-  const mode = settings.mode;
-  player.stop();
+  const keepVideo = free && !retake && !video.paused && !player.run?.mute;
+  player.stop({ keepVideo });
   notice("");
-  const state = { kind: "record", controller: new AbortController() };
+  const state = { kind: "record", mode, reference: reference.info(), controller: new AbortController() };
   mic = state;
   renderActivity();
   renderControls();
   try {
     state.session = await requestMic(state);
     if (mic !== state) return;
+    void refreshMicrophones();
     state.capture = new VoiceCapture(state.session.stream, {
       onInterrupt: message => { if (mic === state) cancelMicrophone(message, "error"); },
     });
@@ -598,18 +696,29 @@ async function startRecording() {
       $("stop-recording").hidden = state.capture.state !== "recording";
       $("stop-recording").disabled = state.capture.state !== "recording";
     }, 110);
-    const played = await player.record(range, { countdown: settings.countdown, capture: state.capture });
-    if (mic !== state || (!played && !state.manualStop)) return;
+    const played = await player.record(range, {
+      countdown: settings.countdown, capture: state.capture, mode, free, rate: retake?.rate,
+      start: free ? retake?.range.start : undefined,
+    });
+    if (mic !== state || !played) return;
     state.finishing = true;
     renderActivity();
     renderControls();
-    const recorded = await state.capture.finish();
-    if (mic !== state) return;
+    const finished = state.capture.finish();
     state.session.close();
+    const recorded = await finished;
+    if (mic !== state) return;
     await checkVoiceBlob(recorded.blob, state.controller.signal);
     if (mic !== state) return;
-    setTake(createTake({ ...recorded, video: source, subtitle, range, mode }));
-    notice("Take ready. Listen to it, compare it with the original, or save it.");
+    const { range: captured, rate, stopReason } = state.capture;
+    const { referenceType, referenceLanguage } = state.reference;
+    setTake(createTake({
+      ...recorded, video: source, subtitle, range: captured, rate, mode, referenceType, referenceLanguage,
+      recordingRange: free ? "free" : "scene", externalOffsetMs: referenceType === "external" ? externalOffsetMs : 0,
+      ...(!free && captured.end < range.end ? { sceneEnd: range.end } : {}),
+    }));
+    notice((stopReason ? "Recording stopped because the " + stopReason + ". " : "") +
+      "Take ready. Listen to it, compare it with the original, or save it.");
   } catch (error) {
     if (mic === state && error.name !== "AbortError") notice(error.message, "error");
   } finally {
@@ -618,13 +727,8 @@ async function startRecording() {
 }
 
 function stopRecording() {
-  if (mic?.capture?.state !== "recording") return;
-  if (!mic.capture.aligned) {
-    cancelMicrophone("The scene had not started. Record again to capture a take.");
-    return;
-  }
-  mic.manualStop = true;
-  player.stop();
+  if (mic?.finishing || mic?.capture?.state !== "recording") return;
+  if (!player.finishRecording()) cancelMicrophone("The scene had not started. Record again to capture a take.");
 }
 
 function recordShortcut() {
@@ -810,8 +914,50 @@ bind("voice-later", () => changeVoiceOffset((activeTake?.offsetMs ?? 0) + 50));
 bind("voice-reset", () => changeVoiceOffset(0));
 $("voice-offset").addEventListener("change", event => changeVoiceOffset(event.target.valueAsNumber));
 
-bind("record", startRecording);
+bind("record", () => startRecording());
+bind("record-along", () => startRecording("along"));
+bind("record-again", () => activeTake && startRecording(activeTake.mode === "along" ? "along" : "dub", activeTake));
 bind("test-microphone", testMicrophone);
+$("microphone-device").addEventListener("change", event => {
+  if (!mic) microphoneDevice = event.target.value;
+});
+navigator.mediaDevices?.addEventListener?.("devicechange", refreshMicrophones);
+
+async function openExternal(file) {
+  if (navigationBusy || mic?.kind === "record") return;
+  if (await reference.useExternal(file)) {
+    externalName = reference.external.name.slice(0, 600);
+    renderReference();
+    void flushProject();
+  }
+}
+
+function changeExternalOffset(value) {
+  if (!videoSource || !Number.isFinite(value) || mic?.kind === "record") {
+    $("external-offset").value = externalOffsetMs;
+    return;
+  }
+  externalOffsetMs = clamp(Math.round(value), -MAX_EXTERNAL_OFFSET_MS, MAX_EXTERNAL_OFFSET_MS);
+  reference.setOffset(externalOffsetMs);
+  $("external-offset").value = externalOffsetMs;
+  void flushProject();
+}
+
+$("audio-track").addEventListener("change", event => void reference.select(event.target.value));
+bind("load-external", () => $("external-file").click());
+selectFile("external-file", openExternal);
+bind("use-external", () => openExternal(reference.external));
+bind("return-embedded", () => reference.returnToEmbedded());
+bind("remove-external", async () => {
+  externalName = null;
+  await reference.removeExternal();
+  renderReference();
+  void flushProject();
+});
+bind("external-earlier", () => changeExternalOffset(externalOffsetMs - 50));
+bind("external-later", () => changeExternalOffset(externalOffsetMs + 50));
+bind("external-reset", () => changeExternalOffset(0));
+$("external-offset").addEventListener("change", event => changeExternalOffset(event.target.valueAsNumber));
 bind("stop-recording", stopRecording);
 bind("cancel-recording", () => cancelMicrophone("Recording cancelled."));
 bind("original", () => compare("original"));
@@ -889,6 +1035,9 @@ attachBackups({
         subtitleSource = null;
         skippedCues = 0;
         timeline = new CueTimeline([]);
+        externalName = null;
+        externalOffsetMs = 0;
+        reference.reset();
         localVideo.close();
       }
       await readLibrary();
@@ -915,7 +1064,8 @@ video.addEventListener("seeked", () => {
   if (selection?.type !== "cues") renderControls();
 });
 video.addEventListener("play", () => {
-  if (["loading", "voice", "turn", "gap", "countdown", "compare-gap"].includes(playback.phase)) video.pause();
+  if (["loading", "voice", "turn", "gap", "countdown", "compare-gap"].includes(playback.phase) &&
+      !player.run?.keepVideo) video.pause();
   renderActivity();
   renderControls();
 });
@@ -926,14 +1076,19 @@ video.addEventListener("pause", () => {
   scheduleProject();
 });
 video.addEventListener("volumechange", () => {
-  if (player.run?.mute !== undefined) {
-    if (video.muted !== player.run.mute || (player.run.mute && video.volume !== 0)) player.applySettings();
-  } else if (videoSource && !navigationBusy && (video.muted !== settings.muted || video.volume !== settings.volume)) {
-    updateSettings({ muted: video.muted, volume: video.volume });
+  if (!videoSource || navigationBusy) return;
+  const runMute = player.run?.mute;
+  const expectedMute = reference.hasSide || (runMute ?? settings.muted);
+  const expectedVolume = runMute === true ? 0 : settings.volume;
+  if (video.volume !== expectedVolume && runMute !== true && mic?.kind !== "record") {
+    updateSettings({ volume: video.volume });
+  } else if (video.muted !== expectedMute || video.volume !== expectedVolume) {
+    if (reference.hasSide || runMute !== undefined || mic?.kind === "record") player.applySettings();
+    else updateSettings({ muted: video.muted });
   }
 });
 video.addEventListener("ratechange", () => {
-  if (player.run?.rate && video.playbackRate !== player.run.rate) player.applySettings();
+  if (player.run?.rate && video.playbackRate !== player.run.rate && mic?.kind !== "record") player.applySettings();
 });
 video.addEventListener("error", () => {
   if (!videoSource || navigationBusy) return;
@@ -976,7 +1131,7 @@ const shortcuts = {
   " ": togglePlayback, ArrowLeft: () => stepCue(-1), ArrowRight: () => stepCue(1),
   r: startPractice, l: () => $("loop").click(), m: () => $("mute").click(),
   s: () => $("toggle-subtitles").click(),
-  d: recordShortcut,
+  d: recordShortcut, a: () => startRecording("along"), x: stopRecording, v: () => playVoice(activeTake),
   "1": () => compare("original"), "2": () => compare("dub"), "3": () => compare("sequence"),
   f: bookmarkLine, Escape: stopEverything,
 };
@@ -1000,14 +1155,19 @@ window.addEventListener("pagehide", event => {
   void flushProject();
   leavingPage = true;
   stopEverything();
-  if (!event.persisted) localVideo.close();
+  if (!event.persisted) {
+    reference.reset();
+    localVideo.close();
+  }
 });
 window.addEventListener("pageshow", () => { leavingPage = false; });
 
 renderSettings();
 renderSources();
+renderReference();
 renderTranscript();
 renderActivity();
+void refreshMicrophones();
 if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.register("./sw.js").catch(() => {
     notice("Offline setup did not finish. Reload while online to try again.", "error");

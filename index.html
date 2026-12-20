@@ -40,7 +40,31 @@
           <div id="subtitle-overlay" aria-hidden="true" hidden></div>
           <output id="countdown" aria-label="Recording countdown" hidden></output>
         </div>
-        <audio id="voice" preload="auto" hidden></audio>
+        <audio id="reference-audio" preload="auto" hidden></audio>
+        <section id="reference-controls" class="reference-controls" aria-label="Reference audio">
+          <div class="transport">
+            <label class="field compact">Audio Track <select id="audio-track"><option value="">Video default</option></select></label>
+            <label class="field compact">Original Volume <input id="original-volume" data-setting="volume" type="range" min="0" max="1" step="0.01"></label>
+            <button id="mute" aria-pressed="false">Mute Original</button>
+            <button id="load-external">Load External Audio</button>
+            <input id="external-file" aria-label="External audio file" type="file" accept="audio/*,.m4a,.aac,.mp3,.wav,.ogg,.oga,.opus,.webm,.flac" hidden>
+            <button id="use-external" hidden>Use External Audio</button>
+            <button id="return-embedded" hidden>Return to Original Audio</button>
+            <button id="remove-external" hidden>Remove External Audio</button>
+          </div>
+          <p id="track-status" class="small" role="status" hidden></p>
+          <p id="reference-status" class="small" role="status" hidden></p>
+          <details id="external-timing" hidden>
+            <summary>External Audio Timing</summary>
+            <p class="small">A positive offset plays external audio later.</p>
+            <div class="transport">
+              <button id="external-earlier">50 ms Earlier</button>
+              <label class="field compact">Offset (ms) <input id="external-offset" type="number" min="-10000" max="10000" step="1" value="0"></label>
+              <button id="external-later">50 ms Later</button>
+              <button id="external-reset">Reset</button>
+            </div>
+          </details>
+        </section>
 
         <div class="dialogue">
           <div class="dialogue-heading">
@@ -83,7 +107,6 @@
                 <option value="0.85">0.85×</option><option value="1">1.00×</option>
               </select>
             </label>
-            <button id="mute" aria-pressed="false">Mute Original</button>
             <button id="toggle-subtitles" aria-pressed="false">Hide Subtitles</button>
           </div>
         </details>
@@ -99,8 +122,16 @@
         <section class="capture" aria-label="Recording and comparison">
           <div class="transport capture-controls">
             <button id="record" class="primary">Record Dub</button>
+            <button id="record-along" class="primary">Record Along</button>
+            <label class="field compact">Recording Range
+              <select id="recording-range" data-setting="recordingRange">
+                <option value="scene">Selected Scene</option>
+                <option value="free">Free Recording</option>
+              </select>
+            </label>
             <button id="test-microphone">Test Microphone</button>
-            <button id="stop-recording" hidden>Stop Recording</button>
+            <label id="microphone-label" class="field compact" hidden>Microphone <select id="microphone-device"></select></label>
+            <button id="stop-recording" class="danger" hidden>Stop Recording</button>
             <button id="cancel-recording" hidden>Cancel Recording</button>
             <label class="field compact" id="level-label" hidden>Mic level
               <meter id="mic-level" min="0" max="1" value="0"></meter>
@@ -108,16 +139,19 @@
             <output id="activity" role="status" class="activity">Ready</output>
             <output id="elapsed" aria-label="Recording elapsed time" hidden>0:00</output>
           </div>
+          <p class="small">Use headphones to prevent the microphone picking up video sound.</p>
           <div class="transport comparison" role="group" aria-label="Compare recordings">
-            <button id="original">A · Original</button>
-            <button id="my-dub">B · My Dub</button>
-            <button id="voice-only">Voice Only</button>
-            <button id="compare">A → B</button>
+            <button id="voice-only">My Voice Only</button>
+            <button id="original">Original Audio</button>
+            <button id="my-dub">Video + My Voice</button>
+            <button id="compare">Compare A → B</button>
             <button id="voice-settings" aria-haspopup="dialog" hidden>Voice Timing</button>
           </div>
+          <audio id="voice" aria-label="My Voice Only playback" controls preload="auto" hidden></audio>
           <div id="active-take" class="active-take" hidden>
             <p id="take-info" class="small"></p>
             <div class="transport">
+              <button id="record-again">Record Again</button>
               <button id="save-take">Save Recording</button>
               <button id="download-take">Download Recording</button>
               <button id="discard-take">Discard Recording</button>
@@ -174,6 +208,9 @@
           <div><dt><kbd>M</kbd></dt><dd>Mute original</dd></div>
           <div><dt><kbd>S</kbd></dt><dd>Toggle subtitles</dd></div>
           <div><dt><kbd>D</kbd></dt><dd>Start or stop recording</dd></div>
+          <div><dt><kbd>A</kbd></dt><dd>Record Along</dd></div>
+          <div><dt><kbd>X</kbd></dt><dd>Stop Recording</dd></div>
+          <div><dt><kbd>V</kbd></dt><dd>My Voice Only</dd></div>
           <div><dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Original, my dub, A → B</dd></div>
           <div><dt><kbd>F</kbd></dt><dd>Bookmark line</dd></div>
           <div><dt><kbd>Esc</kbd></dt><dd>Stop practice</dd></div>
@@ -193,6 +230,7 @@
       <label class="field">Pause between A and B <select id="compare-gap" data-setting="compareGap"></select></label>
       <label class="check"><input type="checkbox" data-setting="autoScroll"> Follow playing subtitle lines</label>
       <label class="check"><input type="checkbox" data-setting="countdown"> Three-second recording countdown</label>
+      <label class="check"><input type="checkbox" data-setting="autoAudioLanguage"> <span id="audio-preference">Automatically prefer English audio</span></label>
     </div>
     <fieldset>
       <legend>Subtitle timing</legend>

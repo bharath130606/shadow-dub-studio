@@ -204,3 +204,62 @@ test("resets only namespaced browser preferences and backup metadata", () => {
   assert.deepEqual([...values], [["elsewhere", "preserve me"]]);
   assert.deepEqual(readPreferences(storage), DEFAULTS);
 });
+
+test("loads v1.0 preferences and a v1.0 JSON backup without losing their takes and bookmarks", async () => {
+  const legacy = Object.fromEntries(Object.entries(DEFAULTS)
+    .filter(([key]) => !["preferredAudioLanguage", "autoAudioLanguage", "recordingRange"].includes(key)));
+  legacy.speed = .85;
+  legacy.muted = true;
+  const stored = readPreferences({ getItem: () => JSON.stringify(legacy) });
+  assert.equal(stored.speed, .85);
+  assert.equal(stored.muted, true);
+  assert.equal(stored.preferredAudioLanguage, "en");
+  const backup = await inspectBackup(await mutateBackup(input => {
+    input.preferences = legacy;
+    input.projects[0].settings = legacy;
+  }));
+  assert.deepEqual(backup.projects[0].bookmarks, [1, 3]);
+  assert.equal(backup.projects[0].subtitleOffset, -100);
+  assert.equal(backup.preferences.recordingRange, "scene");
+  const library = new Library(memoryIndexedDB());
+  await library.importBackup(backup);
+  const [old] = await library.getAll("takes");
+  assert.equal(old.mode, "dub");
+  assert.equal(old.rate ?? 1, 1);
+  assert.equal(sameSource(old, video), true);
+  assert.deepEqual(new Uint8Array(await old.blob.arrayBuffer()), binary);
+});
+
+test("restores long Free Recording metadata and independent offsets without including source media", async () => {
+  const episode = { ...video, duration: 1800 };
+  const take = {
+    ...sampleTake(undefined, episode), mode: "along", recordingRange: "free", rate: .85,
+    referenceType: "external", referenceLanguage: "", externalOffsetMs: 450, offsetMs: -125,
+    range: { start: 16.25, end: 910.6 }, durationMs: 1053000,
+  };
+  const settings = { ...DEFAULTS, preferredAudioLanguage: "ja", autoAudioLanguage: false, recordingRange: "free" };
+  const projects = [{ ...project, video: episode, externalOffsetMs: 450, externalName: "English.wav" }];
+  const { blob } = await packed([take], { settings, projects });
+  const backup = await inspectBackup(blob);
+  const library = new Library(memoryIndexedDB());
+  await library.importBackup(backup);
+  const [restored] = await library.getAll("takes");
+  assert.deepEqual(restored, take);
+  assert.deepEqual(await library.getAll("projects"), projects);
+  assert.deepEqual(backup.preferences, settings);
+  assert.equal(sameSource(restored, episode), true);
+  const plain = JSON.parse(await blob.text());
+  assert.deepEqual(Object.keys(plain.takes[0].video).sort(), ["duration", "id", "modified", "name", "size"]);
+  assert.equal(plain.projects[0].externalName, "English.wav");
+  assert.deepEqual(Object.keys(plain.projects[0]).filter(key => key.startsWith("external")).sort(), ["externalName", "externalOffsetMs"]);
+  await assert.rejects(inspectBackup(await mutateBackup(input => { input.takes[0].rate = 0; })), /Invalid recording metadata/);
+});
+
+test("a partial selected-scene take preserves the full scene for retakes", async () => {
+  const take = { ...sampleTake(), mode: "along", recordingRange: "scene", rate: .75, sceneEnd: 3.2 };
+  const { blob } = await packed([take]);
+  const backup = await inspectBackup(blob);
+  assert.deepEqual(backup.takes[0].range, { start: 1.1, end: 2.4 });
+  assert.equal(backup.takes[0].sceneEnd, 3.2);
+  await assert.rejects(inspectBackup(await mutateBackup(input => { input.takes[0].sceneEnd = 1.6; })), /Invalid recording metadata/);
+});

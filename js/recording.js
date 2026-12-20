@@ -50,16 +50,37 @@ export class Microphone {
     this.session = null;
   }
 
-  async acquire(signal, { level, interrupted } = {}) {
+  async devices() {
+    const { mediaDevices, permissions } = this.environment.navigator ?? {};
+    if (!mediaDevices?.enumerateDevices) return [];
+    try {
+      let state;
+      try { state = (await permissions?.query({ name: "microphone" }))?.state; } catch { /* Safari may omit this permission. */ }
+      if (!this.session && (state ? state !== "granted" : !this.granted)) return [];
+      return (await mediaDevices.enumerateDevices()).filter(device => device.kind === "audioinput" &&
+        device.deviceId && !["default", "communications"].includes(device.deviceId));
+    } catch {
+      return [];
+    }
+  }
+
+  async acquire(signal, { level, interrupted, deviceId } = {}) {
     const environment = this.environment;
     if (signal.aborted) throw cancelled();
     if (!environment.isSecureContext) throw new Error("Open the studio over HTTPS or on localhost to use a microphone.");
     if (!environment.navigator?.mediaDevices?.getUserMedia) throw new Error("This browser does not provide microphone access.");
     if (this.pending) throw new Error("A microphone permission request is still open. Respond in your browser and try again.");
     if (this.session) throw new Error("The microphone is already in use by the studio.");
+    const mediaDevices = environment.navigator.mediaDevices;
     let stream;
     try {
-      const request = environment.navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      const supported = mediaDevices.getSupportedConstraints?.() ?? {};
+      const options = {};
+      for (const key of ["echoCancellation", "noiseSuppression", "autoGainControl"]) {
+        if (supported[key]) options[key] = true;
+      }
+      if (deviceId) options.deviceId = { exact: deviceId };
+      const request = mediaDevices.getUserMedia({ audio: Object.keys(options).length ? options : true, video: false });
       this.pending = request;
       request.then(lateStream => {
         if (signal.aborted) for (const track of lateStream.getTracks()) track.stop();
@@ -74,10 +95,26 @@ export class Microphone {
       throw cancelled();
     }
     const tracks = stream.getTracks();
-    if (!stream.getAudioTracks().some(track => track.readyState === "live")) {
+    const inputs = stream.getAudioTracks().filter(track => track.readyState === "live");
+    const selected = inputs.find(track => !deviceId || !track.getSettings?.().deviceId || track.getSettings().deviceId === deviceId);
+    if (!selected) {
       for (const track of tracks) track.stop();
-      throw new Error("The microphone did not provide a live audio track. Reconnect it and try again.");
+      throw new Error("The selected microphone did not provide a live audio track. Reconnect it or select another input.");
     }
+    const otherTracks = tracks.filter(track => track !== selected);
+    for (const track of otherTracks) track.stop();
+    if (otherTracks.length && typeof environment.MediaStream !== "function") {
+      selected.stop();
+      throw new Error("The browser could not isolate the microphone input.");
+    }
+    let input;
+    try {
+      input = typeof environment.MediaStream === "function" ? new environment.MediaStream([selected]) : stream;
+    } catch {
+      selected.stop();
+      throw new Error("The browser could not isolate the microphone input.");
+    }
+    this.granted = true;
     let context;
     let timer;
     let closed = false;
@@ -90,24 +127,22 @@ export class Microphone {
       closed = true;
       clearInterval(timer);
       signal.removeEventListener("abort", close);
-      for (const track of tracks) {
-        track.removeEventListener("ended", onEnded);
-        track.stop();
-      }
+      selected.removeEventListener("ended", onEnded);
+      selected.stop();
       if (context && context.state !== "closed") context.close().catch(() => {});
       level?.(0);
       this.session = null;
     };
-    this.session = { stream, close };
+    this.session = { stream: input, close };
     signal.addEventListener("abort", close, { once: true });
-    for (const track of tracks) track.addEventListener("ended", onEnded);
+    selected.addEventListener("ended", onEnded);
     const AudioContext = environment.AudioContext ?? environment.webkitAudioContext;
     if (level && AudioContext) {
       try {
         context = new AudioContext();
         const analyser = context.createAnalyser();
         analyser.fftSize = 1024;
-        context.createMediaStreamSource(stream).connect(analyser);
+        context.createMediaStreamSource(input).connect(analyser);
         const samples = new Float32Array(analyser.fftSize);
         context.resume().catch(() => {});
         timer = setInterval(() => {
@@ -129,7 +164,9 @@ export class VoiceCapture {
     if (typeof Recorder !== "function") throw new Error("This browser does not support recording microphone audio.");
     const type = recordingType(Recorder);
     try {
-      this.recorder = type ? new Recorder(stream, { mimeType: type }) : new Recorder(stream);
+      const options = { audioBitsPerSecond: 64000 };
+      if (type) options.mimeType = type;
+      this.recorder = new Recorder(stream, options);
     } catch {
       try {
         this.recorder = new Recorder(stream);
@@ -165,7 +202,7 @@ export class VoiceCapture {
     });
     this.timer = this.clock.set(() => this.fail(new Error("The audio recorder did not start.")), 4000);
     try {
-      this.recorder.start();
+      this.recorder.start(2000);
     } catch {
       this.fail(new Error("The audio recorder could not start. Check the microphone and try again."));
     }
